@@ -8,6 +8,15 @@ from pathlib import Path
 
 MIGRATION = "0003_catalog_price_cents.sql"
 PROOF = "catalog-price-migration.json"
+PRODUCT_COLLECTIONS = "0006_product_collections.sql"
+PRODUCT_COLLECTIONS_SQL_SHA256 = "5dc5383de4075b0234ac3f22bc025103dc0a77ae8b155317f66368279c43a9f7"
+PRODUCT_COLLECTIONS_PARENT_LEDGER = {
+    "0001_cart_add_operation.sql": "61a0eca9c4cf8f906995fc661d35819d0f8b54c560658ca2a958f13982bda60e",
+    "0002_promotion_draft.sql": "e77c074722206be2aa051f85bec167f10901e8b4ab5f62f42f1bbfd1f22e0017",
+    "0003_catalog_price_cents.sql": "af7f1a1d9b9ec156b3e22cadbec4e496b721a9bdb04954c9906650b852b0149c",
+    "0004_articles.sql": "aa461e066f22058667cb5576822087706e5cd100587e0aa8906cc0240081a552",
+    "0005_article_media.sql": "b37652eb6171e9f56238a0ff6e84ab672165f91ca4ac8c724b9bd7ca698234a4",
+}
 APPROVALS = {
     MIGRATION: (PROOF, "catalog_price_operation", "SELECT, INSERT", "applying-catalog-price-migration"),
     "0004_articles.sql": (
@@ -15,6 +24,10 @@ APPROVALS = {
     ),
     "0005_article_media.sql": (
         "article-media-migration.json", "article", "SELECT, INSERT, UPDATE", "applying-article-media-migration",
+    ),
+    PRODUCT_COLLECTIONS: (
+        "product-collections-migration.json", "product_collection", "SELECT, INSERT, UPDATE",
+        "applying-product-collections-migration",
     ),
 }
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
@@ -71,6 +84,10 @@ def trusted_proof(operations, migration=MIGRATION):
         }
     ):
         raise ValueError("Invalid Go migration compatibility proof")
+    if migration == PRODUCT_COLLECTIONS and (
+        before != PRODUCT_COLLECTIONS_PARENT_LEDGER or proof["sql_sha256"] != PRODUCT_COLLECTIONS_SQL_SHA256
+    ):
+        raise ValueError("Product collections compatibility proof differs from the reviewed Go migration source")
     return proof
 
 

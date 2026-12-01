@@ -20,3 +20,7 @@ GRANT INSERT, UPDATE ON
     public.product_variant_price_history, public.promo_code_usage, public."order"
     TO :"go_role";
 GRANT INSERT ON public.cart_add_operation TO :"go_role";
+SELECT to_regclass('public.product_collection') IS NOT NULL AS collection_grants \gset
+\if :collection_grants
+GRANT SELECT, INSERT, UPDATE ON public.product_collection TO :"go_role";
+\endif
