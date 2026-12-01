@@ -21,7 +21,7 @@ def owned(path, file_type):
         raise ValueError(f"Expected root-owned operations file or directory: {path.name}")
 
 
-def install(root):
+def install_reviewed_helper(root, *, server_digest, helper_digest, saved_file, proof_file):
     if os.geteuid() != 0:
         raise ValueError("Installing the server helper requires root")
     owned(root, stat.S_ISDIR)
@@ -30,14 +30,14 @@ def install(root):
     compiled_helper = Path(__file__).with_name(MODULE).read_bytes()
     compile(compiled_helper, MODULE, "exec")
     server, helper, lock, state, saved = (
-        root / name for name in ("server.py", MODULE, "operation.lock", "state.json", SAVED)
+        root / name for name in ("server.py", MODULE, "operation.lock", "state.json", saved_file)
     )
     owned(lock, stat.S_ISREG)
     with lock.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for path in (server, helper, state):
             owned(path, stat.S_ISREG)
-        if hashlib.sha256(server.read_bytes()).hexdigest() != SERVER_SHA256:
+        if hashlib.sha256(server.read_bytes()).hexdigest() != server_digest:
             raise ValueError("Installed server.py differs from the reviewed article operations source")
         operation = json.loads(state.read_text()).get("operation", {})
         if (
@@ -48,18 +48,24 @@ def install(root):
         original = helper.read_bytes()
         if saved.exists() or saved.is_symlink():
             owned(saved, stat.S_ISREG)
-            if hashlib.sha256(saved.read_bytes()).hexdigest() != HELPER_SHA256:
+            if hashlib.sha256(saved.read_bytes()).hexdigest() != helper_digest:
                 raise ValueError("Saved migration helper differs from the reviewed source")
             if original == compiled_helper:
                 return
-        if hashlib.sha256(original).hexdigest() != HELPER_SHA256:
+        if hashlib.sha256(original).hexdigest() != helper_digest:
             raise ValueError("Installed migration helper differs from the reviewed source")
-        proof = root / PROOF
+        proof = root / proof_file
         if proof.exists() or proof.is_symlink():
-            raise ValueError("Install and verify the helper before staging the article media proof")
+            raise ValueError(f"Install and verify the helper before staging {proof_file}")
         if not saved.exists():
             atomic_write(saved, original, 0o600)
         atomic_write(helper, compiled_helper, 0o600)
+
+
+def install(root):
+    install_reviewed_helper(
+        root, server_digest=SERVER_SHA256, helper_digest=HELPER_SHA256, saved_file=SAVED, proof_file=PROOF,
+    )
 
 
 if __name__ == "__main__":

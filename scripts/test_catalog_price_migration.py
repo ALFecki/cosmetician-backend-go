@@ -33,6 +33,9 @@ DSN = os.environ.get("SKVIDERM_CATALOG_MIGRATION_TEST_DSN")
 ARTICLE_MIGRATION = "0004_articles.sql"
 ARTICLE_PROOF = "articles-migration.json"
 ARTICLE_SQL = (Path(__file__).resolve().parent.parent / "migrations" / ARTICLE_MIGRATION).read_text()
+COLLECTIONS_MIGRATION = "0006_product_collections.sql"
+COLLECTIONS_PROOF = "product-collections-migration.json"
+MIGRATIONS = Path(__file__).resolve().parent.parent / "migrations"
 
 
 def install_article_proof(operations):
@@ -53,6 +56,23 @@ def install_article_proof(operations):
     (operations.root / ARTICLE_PROOF).write_text(json.dumps(proof))
     (operations.root / "go-migrations" / ARTICLE_MIGRATION).write_text(ARTICLE_SQL)
     return article
+
+
+def collection_release(operations):
+    before = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in MIGRATIONS.glob("*.sql") if path.name < COLLECTIONS_MIGRATION
+    }
+    sql = (MIGRATIONS / COLLECTIONS_MIGRATION).read_bytes()
+    digest = hashlib.sha256(sql).hexdigest()
+    old = {**operations.old, "go_migrations": before}
+    new = {**operations.new, "go_migrations": {**before, COLLECTIONS_MIGRATION: digest}}
+    proof = {
+        **operations.proof, "migration": COLLECTIONS_MIGRATION, "sql_sha256": digest,
+        "before": before, "after": new["go_migrations"],
+    }
+    (operations.root / "go-migrations" / COLLECTIONS_MIGRATION).write_bytes(sql)
+    return old, new, proof
 
 
 class LocalOperations:
@@ -311,6 +331,60 @@ class ArticleMigrationProofTests(unittest.TestCase):
         self.assertTrue(set(map(str, expected)).issubset(archived))
 
 
+class CollectionMigrationProofTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.operations = LocalOperations(self.root)
+        self.old, self.new, self.proof = collection_release(self.operations)
+        self.operations.ledger = self.proof["before"]
+        self.proof_path = self.root / COLLECTIONS_PROOF
+
+    def test_collection_transition_and_rollback_require_the_approved_release_pair(self):
+        with self.assertRaises(ValueError):
+            migration.check_deployment(self.operations, self.old, self.new)
+        self.proof_path.write_text(json.dumps(self.proof))
+        self.assertEqual(migration.check_deployment(self.operations, self.old, self.new), self.proof)
+        for field in ("image", "backend_commit"):
+            for old, new in (({**self.old, field: self.new[field]}, self.new),
+                             (self.old, {**self.new, field: self.old[field]})):
+                with self.subTest(field=field, old=old is self.old), self.assertRaises(ValueError):
+                    migration.check_deployment(self.operations, old, new)
+        self.operations.ledger = self.proof["after"]
+        migration.check_release_schema(self.operations, self.old)
+        migration.check_deployment(self.operations, self.old, self.old)
+        prior = {**self.old, "go_migrations": {
+            name: digest for name, digest in self.proof["before"].items() if not name.startswith("0005_")
+        }}
+        with self.assertRaises(ValueError):
+            migration.check_release_schema(self.operations, prior)
+        helper = self.root / "catalog_price_migration.py"
+        helper.touch()
+        sql_path = self.root / "go-migrations" / COLLECTIONS_MIGRATION
+        self.assertTrue({str(self.proof_path), str(sql_path)}.issubset(migration.recovery_files(self.operations)))
+
+    def test_correct_release_metadata_cannot_approve_other_sql_or_a_different_parent_ledger(self):
+        for change in ("missing parent", "changed parent", "different SQL"):
+            with self.subTest(change=change):
+                proof = copy.deepcopy(self.proof)
+                if change == "missing parent":
+                    del proof["before"]["0005_article_media.sql"]
+                elif change == "changed parent":
+                    proof["before"]["0005_article_media.sql"] = "f" * 64
+                else:
+                    unreviewed_sql = b"CREATE TABLE public.product_collection(id integer);"
+                    (self.root / "go-migrations" / COLLECTIONS_MIGRATION).write_bytes(unreviewed_sql)
+                    proof["sql_sha256"] = hashlib.sha256(unreviewed_sql).hexdigest()
+                proof["after"] = {**proof["before"], COLLECTIONS_MIGRATION: proof["sql_sha256"]}
+                self.proof_path.write_text(json.dumps(proof))
+                self.operations.ledger = proof["before"]
+                with self.assertRaisesRegex(ValueError, "compatibility"):
+                    migration.check_deployment(
+                        self.operations,
+                        {**self.old, "go_migrations": proof["before"]},
+                        {**self.new, "go_migrations": proof["after"]},
+                    )
+
+
 @unittest.skipUnless(DSN, "set SKVIDERM_CATALOG_MIGRATION_TEST_DSN for isolated PostgreSQL")
 class PostgreSQLMigrationTests(unittest.TestCase):
     def setUp(self):
@@ -475,6 +549,34 @@ class PostgreSQLMigrationTests(unittest.TestCase):
                 self.assertEqual(actual, expected, permission)
         finally:
             self.execute(f"DROP OWNED BY {role}; DROP ROLE {role}")
+
+    def test_collection_migration_persists_data_across_rollback_and_grants_only_runtime_access(self):
+        operations = self.operations
+        old, new, proof = collection_release(operations)
+        (self.root / COLLECTIONS_PROOF).write_text(json.dumps(proof))
+        operations.state["operation"]["candidate"] = new
+        values = ",".join(f"('{name}', '{digest}')" for name, digest in proof["before"].items())
+        self.execute(f"TRUNCATE {self.schema}.skviderm_go_migrations; "
+                     f"INSERT INTO {self.schema}.skviderm_go_migrations VALUES {values}")
+        role = "collection_role_" + uuid.uuid4().hex
+        self.execute(f"CREATE ROLE {role} NOLOGIN")
+        self.addCleanup(self.execute, f"DROP OWNED BY {role}; DROP ROLE {role}")
+        operations.config["go_role"] = role
+        migration.apply_migration(operations, old, new)
+        self.assertEqual(self.read_ledger(), new["go_migrations"])
+        table = f"{self.schema}.product_collection"
+        self.execute(
+            f"INSERT INTO {table}(slug,title,description,is_published,product_ids) "
+            "VALUES ('selection', 'Selection', '', false, '{}')"
+        )
+        migration.check_release_schema(operations, old)
+        migration.check_deployment(operations, old, old)
+        migration.apply_migration(operations, old, new)
+        self.assertEqual(self.execute(f"SELECT slug FROM {table}"), "selection")
+        for permission in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"):
+            with self.subTest(permission=permission):
+                self.assertEqual(self.execute(f"SELECT has_table_privilege('{role}', '{table}', '{permission}')"),
+                                 "t" if permission in ("SELECT", "INSERT", "UPDATE") else "f")
 
 
 @unittest.skipUnless(BASELINE, "set SKVIDERM_OPERATIONS_BASELINE to the exact reviewed VPS script")
@@ -656,6 +758,24 @@ class PatchedOperationsTests(unittest.TestCase):
         operations.rollback()
         self.assertEqual(operations.started, ["new", "old"])
         self.assertEqual(operations.ledger, operations.after)
+        self.assertFalse(Path(operations.config["gate"]).exists())
+
+    def test_collection_deploy_requires_proof_and_rollback_preserves_the_expanded_ledger(self):
+        operations = self.operations
+        operations.old, operations.new, proof = collection_release(operations)
+        operations.ledger, operations.after = proof["before"], proof["after"]
+        operations.state["current"] = operations.old
+        with self.assertRaises(ValueError):
+            operations.deploy({"id": "unapproved-collections"})
+        self.assertTrue(operations.running["old"])
+        self.assertEqual(operations.writes, 0)
+        (self.root / COLLECTIONS_PROOF).write_text(json.dumps(proof))
+        operations.deploy({"id": "collections"})
+        self.assertEqual(operations.state["current"]["backend_commit"], NEW_COMMIT)
+        operations.rollback()
+        self.assertEqual(operations.state["current"]["backend_commit"], OLD_COMMIT)
+        self.assertEqual(operations.writes, 1)
+        self.assertEqual(operations.ledger, proof["after"])
         self.assertFalse(Path(operations.config["gate"]).exists())
 
     def test_two_proof_deployment_rollback_and_frontend_only_release(self):
