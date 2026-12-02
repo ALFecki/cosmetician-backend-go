@@ -175,11 +175,11 @@ func TestAdminCreatesBundleDirectlyFromExistingVariants(t *testing.T) {
 		Details: &checkoutDetails{Phone: &phone, FirstName: "Тест", SecondName: "Покупатель",
 			DeliveryMethod: "pickup", PaymentMethod: "cash", OfferConsent: true},
 	}
-	var order order
-	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/checkout", checkout, customer), &order)
-	if len(order.Products) != 1 || order.Products[0].Variant.ID != first.Variants[0].ID ||
-		len(order.Products[0].BundleItems) != 2 || !order.Products[0].BundleItems[1].IsGift {
-		t.Fatalf("bundle was not saved as one order line with composition: %+v", order.Products)
+	var placed order
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/checkout", checkout, customer), &placed)
+	if len(placed.Products) != 1 || placed.Products[0].Variant.ID != first.Variants[0].ID ||
+		len(placed.Products[0].BundleItems) != 2 || !placed.Products[0].BundleItems[1].IsGift {
+		t.Fatalf("bundle was not saved as one order line with composition: %+v", placed.Products)
 	}
 
 	decodeCollection(t, save(path, payload), &saved)
@@ -232,6 +232,29 @@ func TestAdminCreatesBundleDirectlyFromExistingVariants(t *testing.T) {
 			t.Fatalf("hidden bundle leaked from %s", listPath)
 		}
 	}
+	activeAgain := strings.Replace(edit, betaVariant, alphaVariant, 1)
+	decodeCollection(t, save(path, activeAgain), &saved)
+	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodDelete, path, "", customer, "fixture-csrf"), http.StatusUnauthorized)
+	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodDelete, path, "", moderator, ""), http.StatusUnauthorized)
+	for range 2 {
+		assertCartStatus(t, bannerRawRequest(t, handler, http.MethodDelete, path, "", moderator, "fixture-csrf"), http.StatusNoContent)
+	}
+	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodGet, path, "", moderator, "fixture-csrf"), http.StatusNotFound)
+	assertCartStatus(t, save(path, activeAgain), http.StatusNotFound)
+	assertCartStatus(t, newCartRequest(t, handler, http.MethodGet, productPath, nil, nil), http.StatusNotFound)
+	assertCartStatus(t, newCartRequest(t, handler, http.MethodGet, variantPath, nil, nil), http.StatusNotFound)
+	var bundles []adminBundle
+	decodeCollection(t, bannerRawRequest(t, handler, http.MethodGet, adminBundlePath, "", moderator, "fixture-csrf"), &bundles)
+	if len(bundles) != 0 {
+		t.Fatalf("deleted bundle is still listed: %+v", bundles)
+	}
+	var history struct{ Data order }
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodGet, "/api/order/"+placed.ID.String(), nil, customer), &history)
+	if len(history.Data.Products) != 1 || history.Data.Products[0].Variant.ID != first.Variants[0].ID ||
+		len(history.Data.Products[0].BundleItems) != 2 || history.Data.Products[0].BundleItems[0].Name != "Бета" ||
+		history.Data.Products[0].BundleItems[0].Quantity != 2 || !history.Data.Products[0].BundleItems[1].IsGift {
+		t.Fatalf("deleting a bundle changed the saved order composition: %+v", history.Data.Products)
+	}
 }
 
 func TestBundleCoverAndPriceVisibility(t *testing.T) {
@@ -273,8 +296,24 @@ func TestBundleCoverAndPriceVisibility(t *testing.T) {
 		t.Fatalf("normal composition edits must refresh saved component metadata: %+v", refreshed.Items)
 	}
 	assertCard(bundleID, false)
-	assertCartStatus(t, put(gammaProduct, "{"+`"image":"`+cover+`","isPriceHidden":true,`+items+"}"), http.StatusOK)
-	assertCard(gammaProduct, true)
+	assertCartStatus(t, put(alphaProduct, "{"+`"image":"`+cover+`","isPriceHidden":true,`+items+"}"), http.StatusOK)
+	assertCard(alphaProduct, true)
+
+	var before, after product
+	productPath := "/api/product/" + alphaProduct
+	decodeCollection(t, newCartRequest(t, handler, http.MethodGet, productPath, nil, nil), &before)
+	legacyPath := adminBundlePath + "/" + alphaProduct
+	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodDelete, legacyPath, "", moderator, "fixture-csrf"), http.StatusNoContent)
+	decodeCollection(t, newCartRequest(t, handler, http.MethodGet, productPath, nil, nil), &after)
+	if len(after.BundleItems) != 0 || after.Title != before.Title || after.Image == nil || *after.Image != cover ||
+		!after.IsPriceHidden || len(after.Variants) != len(before.Variants) || len(before.Variants) == 0 {
+		t.Fatalf("deleting legacy composition changed its regular product: before=%+v after=%+v", before, after)
+	}
+	for i, variant := range after.Variants {
+		if variant.ID != before.Variants[i].ID || variant.Price != before.Variants[i].Price || variant.CostPrice != before.Variants[i].CostPrice {
+			t.Fatalf("deleting legacy composition changed its prices: before=%+v after=%+v", before.Variants[i], variant)
+		}
+	}
 }
 
 func TestProductBundleComparison(t *testing.T) {

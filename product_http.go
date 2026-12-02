@@ -26,7 +26,7 @@ func productListHandler(db database) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		values, err := parseListQuery(r.URL.RawQuery, true,
 			"title", "fullTitle", "description", "composition", "brandId", "categoryId", "countryId",
-			"productScopeId", "productScope", "productType", "minPrice", "maxPrice", "minVolume", "maxVolume", "hasPromotion", "sort")
+			"productScopeId", "productScope", "productType", "minPrice", "maxPrice", "minVolume", "maxVolume", "hasPromotion", "hasBundle", "sort")
 		if err != nil {
 			writeQueryError(w, err)
 			return
@@ -149,6 +149,14 @@ func productListSQL(values url.Values, filter listFilter) (string, []any, error)
 			return "", nil, errors.New("provided string was not `true` or `false`")
 		}
 	}
+	if values.Has("hasBundle") {
+		hasBundle, err := parseQueryBool(values.Get("hasBundle"))
+		if err != nil {
+			return "", nil, err
+		}
+		args = append(args, hasBundle)
+		clauses = append(clauses, fmt.Sprintf("(p.bundle_items <> '[]'::jsonb) = $%d", len(args)))
+	}
 	return productSelect + " WHERE " + strings.Join(clauses, " AND ") + productOrder(values.Get("sort")), args, nil
 }
 
@@ -241,7 +249,15 @@ func productDetailHandler(db database) http.HandlerFunc {
 			databaseFailure(w, "load product bundle details", err)
 			return
 		}
-		writeJSON(w, singleResponse{Status: "success", Data: entries[0]})
+		entry := &entries[0]
+		if len(entry.BundleItems) == 0 && (entry.IsDeleted == nil || !*entry.IsDeleted) {
+			entry.Bundles, err = publishedProductBundles(ctx, db, id)
+			if err != nil {
+				databaseFailure(w, "load product bundle links", err)
+				return
+			}
+		}
+		writeJSON(w, singleResponse{Status: "success", Data: entry})
 	}
 }
 

@@ -31,6 +31,7 @@ type singleResponse struct {
 func newHandler(db database, images *imageStore, accounts *accountAuth, checkoutEnabled bool) http.Handler {
 	mux := http.NewServeMux()
 	registerOperations(mux, db, accounts)
+	registerStorefrontSEO(mux, db)
 	registerPublicArticles(mux, db)
 	mux.HandleFunc("GET /api/collections/{slug}", publicCollection(db))
 	mux.HandleFunc("GET /api/banner", func(w http.ResponseWriter, r *http.Request) {
