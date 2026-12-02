@@ -24,3 +24,10 @@ SELECT to_regclass('public.product_collection') IS NOT NULL AS collection_grants
 \if :collection_grants
 GRANT SELECT, INSERT, UPDATE ON public.product_collection TO :"go_role";
 \endif
+SELECT EXISTS (
+    SELECT FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'order_product' AND column_name = 'bundle_items'
+) AS bundle_snapshot_grants \gset
+\if :bundle_snapshot_grants
+GRANT UPDATE (bundle_items) ON public.order_product TO :"go_role";
+\endif

@@ -83,8 +83,11 @@ func (auth *accountAuth) editOrder(db cartDatabase) http.HandlerFunc {
 		err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadWrite}, func(tx pgx.Tx) error {
 			var owner uuid.UUID
 			var status string
-			if err := tx.QueryRow(ctx, `SELECT person_id, status::text FROM "order" WHERE id = $1 AND is_deleted IS NOT TRUE`,
-				id).Scan(&owner, &status); err != nil {
+			query := `SELECT person_id, status::text FROM "order" WHERE id = $1 AND is_deleted IS NOT TRUE`
+			if *claims.IsAdmin && input.Status != nil {
+				query += " FOR UPDATE"
+			}
+			if err := tx.QueryRow(ctx, query, id).Scan(&owner, &status); err != nil {
 				return err
 			}
 
@@ -108,8 +111,18 @@ func (auth *accountAuth) editOrder(db cartDatabase) http.HandlerFunc {
 				if err := updateDraftOrder(ctx, tx, cart, input); err != nil {
 					return err
 				}
-			} else if err := updateAdminOrder(ctx, tx, id.Bytes, input); err != nil {
-				return err
+			} else {
+				if err := updateAdminOrder(ctx, tx, id.Bytes, input); err != nil {
+					return err
+				}
+				if status == "NotChecked" && input.Status != nil {
+					_, err := tx.Exec(ctx, `UPDATE order_product op SET bundle_items = p.bundle_items
+						FROM product_variant v JOIN product p ON p.id = v.product_id
+						WHERE op.order_id = $1 AND op.variant_id = v.id AND p.bundle_items <> '[]'::jsonb`, id)
+					if err != nil {
+						return err
+					}
+				}
 			}
 
 			record, err := readCommerceOrder(ctx, tx, id.Bytes)

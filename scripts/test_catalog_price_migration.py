@@ -37,6 +37,8 @@ COLLECTIONS_MIGRATION = "0006_product_collections.sql"
 COLLECTIONS_PROOF = "product-collections-migration.json"
 BANNER_TYPOGRAPHY_MIGRATION = "0007_banner_typography.sql"
 BANNER_TYPOGRAPHY_PROOF = "banner-typography-migration.json"
+BUNDLES_MIGRATION = "0008_product_bundles.sql"
+BUNDLES_PROOF = "product-bundles-migration.json"
 MIGRATIONS = Path(__file__).resolve().parent.parent / "migrations"
 
 
@@ -465,6 +467,49 @@ class PostgreSQLMigrationTests(unittest.TestCase):
         path.write_text(json.dumps(proof))
         with self.assertRaisesRegex(ValueError, "compatibility"):
             migration.trusted_proof(operations, BANNER_TYPOGRAPHY_MIGRATION)
+
+    def test_product_bundles_migration_preserves_catalog_and_order_snapshots(self):
+        operations = self.operations
+        old, new, proof = additive_release(operations, BUNDLES_MIGRATION)
+        product = f"{self.schema}.product"
+        order_item = f"{self.schema}.order_product"
+        self.execute(f"CREATE TABLE {product}(id integer PRIMARY KEY, title text)")
+        self.execute(f"CREATE TABLE {order_item}(id integer PRIMARY KEY, quantity integer, unit_price numeric(10,2))")
+        self.execute(f"INSERT INTO {product} VALUES (1,'Set'); INSERT INTO {order_item} VALUES (1,2,49.90)")
+        self.execute(f"TRUNCATE {self.schema}.skviderm_go_migrations")
+        for filename, digest in proof["before"].items():
+            self.execute(f"INSERT INTO {self.schema}.skviderm_go_migrations VALUES ('{filename}', '{digest}')")
+        path = self.root / BUNDLES_PROOF
+        operations.state["operation"]["candidate"] = new
+        role = "bundle_runtime_" + uuid.uuid4().hex
+        self.execute(f"CREATE ROLE {role} NOLOGIN")
+        self.addCleanup(self.execute, f"DROP OWNED BY {role}; DROP ROLE {role}")
+        operations.config["go_role"] = role
+
+        with self.assertRaises(ValueError):
+            migration.apply_migration(operations, old, new)
+        path.write_text(json.dumps(proof))
+        migration.apply_migration(operations, old, new)
+        self.assertEqual(self.read_ledger(), new["go_migrations"])
+        self.assertEqual(self.execute(f"SELECT title,bundle_items FROM {product}"), "Set|[]")
+        self.assertEqual(self.execute(f"SELECT quantity,unit_price,bundle_items FROM {order_item}"), "2|49.90|[]")
+        self.assertEqual(self.execute(
+            f"SELECT has_column_privilege('{role}', '{order_item}', 'bundle_items', 'UPDATE'), "
+            f"has_column_privilege('{role}', '{order_item}', 'quantity', 'UPDATE'), "
+            f"has_table_privilege('{role}', '{order_item}', 'UPDATE')"
+        ), "t|f|f")
+
+        self.execute(f"UPDATE {order_item} SET bundle_items = '[{{\"name\":\"Gift\",\"quantity\":1,\"isGift\":true}}]' WHERE id = 1")
+        migration.check_release_schema(operations, old)
+        migration.check_deployment(operations, old, old)
+        migration.apply_migration(operations, old, new)
+        self.assertEqual(self.execute(f"SELECT bundle_items->0->>'name' FROM {order_item}"), "Gift")
+
+        proof["before"][BANNER_TYPOGRAPHY_MIGRATION] = "e" * 64
+        proof["after"][BANNER_TYPOGRAPHY_MIGRATION] = "e" * 64
+        path.write_text(json.dumps(proof))
+        with self.assertRaisesRegex(ValueError, "compatibility"):
+            migration.trusted_proof(operations, BUNDLES_MIGRATION)
 
     def test_only_receipt_read_and_insert_are_granted_to_the_configured_role(self):
         operations = self.operations

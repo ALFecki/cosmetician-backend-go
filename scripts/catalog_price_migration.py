@@ -22,9 +22,15 @@ BANNER_TYPOGRAPHY_SQL_SHA256 = "6e40783ab8e9aa96e6e4d34e80dd6f2ff26725bf1d0b894b
 BANNER_TYPOGRAPHY_PARENT_LEDGER = {
     **PRODUCT_COLLECTIONS_PARENT_LEDGER, PRODUCT_COLLECTIONS: PRODUCT_COLLECTIONS_SQL_SHA256,
 }
+PRODUCT_BUNDLES = "0008_product_bundles.sql"
+PRODUCT_BUNDLES_SQL_SHA256 = "1c6393f2f42111770fd0363b7c59857e2a15c1c2a6ce6fbb7282e57aa6c36236"
+PRODUCT_BUNDLES_PARENT_LEDGER = {
+    **BANNER_TYPOGRAPHY_PARENT_LEDGER, BANNER_TYPOGRAPHY: BANNER_TYPOGRAPHY_SQL_SHA256,
+}
 REVIEWED_SOURCES = {
     PRODUCT_COLLECTIONS: (PRODUCT_COLLECTIONS_PARENT_LEDGER, PRODUCT_COLLECTIONS_SQL_SHA256),
     BANNER_TYPOGRAPHY: (BANNER_TYPOGRAPHY_PARENT_LEDGER, BANNER_TYPOGRAPHY_SQL_SHA256),
+    PRODUCT_BUNDLES: (PRODUCT_BUNDLES_PARENT_LEDGER, PRODUCT_BUNDLES_SQL_SHA256),
 }
 APPROVALS = {
     MIGRATION: (PROOF, "catalog_price_operation", "SELECT, INSERT", "applying-catalog-price-migration"),
@@ -41,6 +47,10 @@ APPROVALS = {
     BANNER_TYPOGRAPHY: (
         "banner-typography-migration.json", "banner", "SELECT, INSERT, UPDATE",
         "applying-banner-typography-migration",
+    ),
+    PRODUCT_BUNDLES: (
+        "product-bundles-migration.json", "product", "SELECT, INSERT, UPDATE",
+        "applying-product-bundles-migration",
     ),
 }
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
@@ -228,6 +238,9 @@ def apply_migration(operations, old, candidate):
         "END IF; END $catalog_price_deadline$;\n"
     )
     _, table, permissions, phase = APPROVALS[proof["migration"]]
+    grants = f'\nGRANT {permissions} ON public.{table} TO "{role}";\n'
+    if proof["migration"] == PRODUCT_BUNDLES:
+        grants += f'GRANT UPDATE (bundle_items) ON public.order_product TO "{role}";\n'
     operations.phase(phase)
     operations.database(
         "BEGIN;\n"
@@ -240,7 +253,7 @@ def apply_migration(operations, old, candidate):
         + start_guard
         + ledger_assertion(proof["before"])
         + sql
-        + '\nGRANT ' + permissions + ' ON public.' + table + ' TO "' + role + '";\n'
+        + grants
         + "INSERT INTO public.skviderm_go_migrations(filename, sha256) VALUES ('"
         + proof["migration"] + "', '" + proof["sql_sha256"] + "');\n"
         + ledger_assertion(proof["after"])
