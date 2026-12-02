@@ -24,6 +24,7 @@ const (
 )
 
 type bundleTestItem struct {
+	ProductID string
 	VariantID string
 	Name      string
 	Volume    *float32
@@ -233,6 +234,49 @@ func TestAdminCreatesBundleDirectlyFromExistingVariants(t *testing.T) {
 	}
 }
 
+func TestBundleCoverAndPriceVisibility(t *testing.T) {
+	pool := testCartDatabase(t)
+	key := []byte("bundle-card-test-only")
+	auth := &accountAuth{db: pool, fullDB: pool, key: key}
+	handler := newHandler(pool, nil, auth, false)
+	moderator := profileCookie(t, key, testModeratorID, false, true, false)
+	const bundleID = "7e9f6848-977e-47ce-91a6-f163fbebc1c4"
+	const cover = "/images/7de9a4f6-fc9e-4e31-ba48-7e8f318cd1c3.webp"
+	const items = `"items":[{"variantId":"` + betaVariant + `","quantity":1,"isGift":false}]`
+	const details = `"title":"Набор","priceCents":3000,"isActive":true,`
+	put := func(id, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return bannerRawRequest(t, handler, http.MethodPut, adminBundlePath+"/"+id, body, moderator, "fixture-csrf")
+	}
+	assertCard := func(id string, hidden bool) {
+		t.Helper()
+		var entry adminBundle
+		decodeCollection(t, bannerRawRequest(t, handler, http.MethodGet, adminBundlePath+"/"+id, "", moderator, "fixture-csrf"), &entry)
+		var storefront product
+		decodeCollection(t, newCartRequest(t, handler, http.MethodGet, "/api/product/"+id, nil, nil), &storefront)
+		if entry.Image == nil || *entry.Image != cover || entry.IsPriceHidden != hidden ||
+			storefront.Image == nil || *storefront.Image != cover || storefront.IsPriceHidden != hidden {
+			t.Fatalf("admin and storefront photo or price visibility do not match: %+v, %+v", entry, storefront)
+		}
+	}
+	assertCartStatus(t, put(bundleID, "{"+details+`"image":"https://example.invalid/cover.jpg",`+items+"}"), http.StatusBadRequest)
+	assertCartStatus(t, put(bundleID, "{"+details+`"image":"`+cover+`","isPriceHidden":true,`+items+"}"), http.StatusOK)
+	assertCard(bundleID, true)
+	assertCartStatus(t, put(bundleID, "{"+strings.Replace(details, "3000", "2900", 1)+items+"}"), http.StatusOK)
+	assertCard(bundleID, true)
+	assertCartStatus(t, put(bundleID, "{"+details+`"isPriceHidden":false,`+items+"}"), http.StatusOK)
+	assertCard(bundleID, false)
+	catalogPriceFixtureWrite(t, pool, "UPDATE product_variant SET volume = 75 WHERE id = '"+betaVariant+"'")
+	var refreshed adminBundle
+	decodeCollection(t, put(bundleID, "{"+items+"}"), &refreshed)
+	if len(refreshed.Items) != 1 || refreshed.Items[0].Volume == nil || *refreshed.Items[0].Volume != 75 {
+		t.Fatalf("normal composition edits must refresh saved component metadata: %+v", refreshed.Items)
+	}
+	assertCard(bundleID, false)
+	assertCartStatus(t, put(gammaProduct, "{"+`"image":"`+cover+`","isPriceHidden":true,`+items+"}"), http.StatusOK)
+	assertCard(gammaProduct, true)
+}
+
 func TestProductBundleComparison(t *testing.T) {
 	pool := testCartDatabase(t, "migrations/0006_product_collections.sql")
 	key := []byte("bundle-test-only")
@@ -264,10 +308,25 @@ func TestProductBundleComparison(t *testing.T) {
 	var entry bundleTestProduct
 	decodeCollection(t, bannerRawRequest(t, handler, http.MethodGet, productPath, "", nil, ""), &entry)
 	assertBundleComparison(t, entry, 7548)
-	if len(entry.BundleItems) != 2 || entry.BundleItems[1].VariantID != alphaVariant || !entry.BundleItems[1].IsGift {
+	if len(entry.BundleItems) != 2 || entry.BundleItems[0].ProductID != betaProduct ||
+		entry.BundleItems[1].ProductID != alphaProduct || entry.BundleItems[1].VariantID != alphaVariant || !entry.BundleItems[1].IsGift {
 		t.Fatalf("public bundle items = %+v", entry.BundleItems)
 	}
 	assertBundleHasNoComparison(t, legacy, productPath)
+	decodeCollection(t, bannerRawRequest(t, legacy, http.MethodGet, productPath, "", nil, ""), &entry)
+	if len(entry.BundleItems) != 2 || entry.BundleItems[0].ProductID != betaProduct || entry.BundleItems[1].ProductID != alphaProduct {
+		t.Fatalf("links must not depend on promotion pricing: %+v", entry.BundleItems)
+	}
+	t.Run("hidden component price still compares", func(t *testing.T) {
+		update("UPDATE product SET is_price_hidden = true WHERE id = $1", betaProduct)
+		defer update("UPDATE product SET is_price_hidden = false WHERE id = $1", betaProduct)
+		var result bundleTestProduct
+		decodeCollection(t, bannerRawRequest(t, handler, http.MethodGet, productPath, "", nil, ""), &result)
+		assertBundleComparison(t, result, 7548)
+		if result.BundleItems[0].ProductID != betaProduct {
+			t.Fatalf("missing link for component with hidden price: %+v", result.BundleItems)
+		}
+	})
 	var list []bundleTestProduct
 	decodeCollection(t, bannerRawRequest(t, handler, http.MethodGet, "/api/product?title=Гамма", "", nil, ""), &list)
 	if len(list) != 1 || list[0].ID != gammaProduct {
@@ -282,7 +341,6 @@ func TestProductBundleComparison(t *testing.T) {
 	assertBundleComparison(t, page.Products[0], 7548)
 
 	for _, tc := range []struct{ name, update, reverse string }{
-		{"hidden price", "UPDATE product SET is_price_hidden = true WHERE id = $1", "UPDATE product SET is_price_hidden = false WHERE id = $1"},
 		{"archived product", "UPDATE product SET is_deleted = true WHERE id = $1", "UPDATE product SET is_deleted = false WHERE id = $1"},
 		{"archived variant", "UPDATE product_variant SET is_deleted = true WHERE product_id = $1", "UPDATE product_variant SET is_deleted = false WHERE product_id = $1"},
 		{"changed variant volume", "UPDATE product_variant SET volume = 75 WHERE product_id = $1", "UPDATE product_variant SET volume = 50 WHERE product_id = $1"},

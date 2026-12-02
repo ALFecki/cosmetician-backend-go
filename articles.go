@@ -204,7 +204,11 @@ func validArticleImage(image articleImage) bool {
 	if strings.TrimSpace(image.Alt) == "" || !validArticleText(image.Alt, 200) {
 		return false
 	}
-	file, ok := strings.CutPrefix(image.Image, "/images/")
+	return validUploadedImagePath(image.Image)
+}
+
+func validUploadedImagePath(image string) bool {
+	file, ok := strings.CutPrefix(image, "/images/")
 	if !ok {
 		return false
 	}

@@ -12,6 +12,7 @@ import (
 )
 
 type bundleItem struct {
+	ProductID string   `json:"productId,omitempty"`
 	VariantID string   `json:"variantId,omitempty"`
 	Name      string   `json:"name"`
 	Volume    *float32 `json:"volume,omitempty"`
@@ -20,28 +21,30 @@ type bundleItem struct {
 }
 
 type adminBundle struct {
-	ProductID  pgtype.UUID  `json:"productId"`
-	Title      string       `json:"title"`
-	Items      []bundleItem `json:"items"`
-	IsDeleted  bool         `json:"-"`
-	IsActive   *bool        `json:"isActive,omitempty"`
-	PriceCents *int64       `json:"priceCents,omitempty"`
+	ProductID     pgtype.UUID  `json:"productId"`
+	Title         string       `json:"title"`
+	Items         []bundleItem `json:"items"`
+	IsDeleted     bool         `json:"-"`
+	IsActive      *bool        `json:"isActive,omitempty"`
+	PriceCents    *int64       `json:"priceCents,omitempty"`
+	Image         *string      `json:"image,omitempty"`
+	IsPriceHidden bool         `json:"isPriceHidden"`
 }
 
 type bundleComponent struct {
-	ID            pgtype.UUID
-	ProductID     pgtype.UUID
-	Title         string
-	Volume        float32
-	PriceCents    int64
-	IsDeleted     bool
-	IsPriceHidden bool
-	IsBundle      bool
-	CostCents     int64
-	Image         *string
+	ID         pgtype.UUID
+	ProductID  pgtype.UUID
+	Title      string
+	Volume     float32
+	PriceCents int64
+	IsDeleted  bool
+	IsBundle   bool
+	CostCents  int64
+	Image      *string
 }
 
 type pricedBundleComponent struct {
+	ProductID  string
 	Volume     float32
 	FinalCents int64
 }
@@ -51,10 +54,10 @@ const adminBundleSelect = `SELECT p.id, p.title, p.bundle_items, p.is_deleted IS
 	CASE WHEN p.product_type_id = '` + managedBundleTypeID + `' THEN (
 		SELECT v.price_cents FROM product_variant v WHERE v.product_id = p.id AND v.is_default
 		ORDER BY v.id LIMIT 1
-	) END FROM product p`
+	) END, p.image, COALESCE(p.is_price_hidden, false) FROM product p`
 
 const bundleComponentSelect = `SELECT v.id, v.product_id, p.title, v.volume, v.price_cents,
-    p.is_deleted IS TRUE OR v.is_deleted IS TRUE, p.is_price_hidden, p.bundle_items <> '[]'::jsonb,
+    p.is_deleted IS TRUE OR v.is_deleted IS TRUE, p.bundle_items <> '[]'::jsonb,
     v.cost_price_cents, p.image
     FROM product_variant v JOIN product p ON p.id = v.product_id WHERE v.id = ANY($1)`
 
@@ -105,10 +108,12 @@ func readAdminBundle(ctx context.Context, db database, id pgtype.UUID, lock bool
 }
 
 type bundleInput struct {
-	Title      *string `json:"title"`
-	PriceCents *int64  `json:"priceCents"`
-	IsActive   *bool   `json:"isActive"`
-	Items      []struct {
+	Title         *string `json:"title"`
+	PriceCents    *int64  `json:"priceCents"`
+	IsActive      *bool   `json:"isActive"`
+	Image         *string `json:"image"`
+	IsPriceHidden *bool   `json:"isPriceHidden"`
+	Items         []struct {
 		VariantID *string `json:"variantId"`
 		Name      string  `json:"name"`
 		Quantity  int     `json:"quantity"`
@@ -154,6 +159,10 @@ func (auth *accountAuth) saveBundle(w http.ResponseWriter, r *http.Request) {
 	if !readAccountInput(w, r, &input) {
 		return
 	}
+	if input.Image != nil && !validUploadedImagePath(*input.Image) {
+		writeBundleError(w, invalidBundle("Выберите загруженное изображение набора"))
+		return
+	}
 	items, ids, err := parseBundleItems(input)
 	if err != nil {
 		writeBundleError(w, err)
@@ -195,6 +204,9 @@ func (auth *accountAuth) saveBundle(w http.ResponseWriter, r *http.Request) {
 			return invalidBundle("Эта карточка уже используется отдельным товаром. Создайте новый набор.")
 		}
 		entry = current
+		if len(entry.Items) == 0 && len(items) == 0 && (input.Image != nil || input.IsPriceHidden != nil) {
+			return invalidBundle("Добавьте состав набора перед изменением его карточки")
+		}
 		if len(items) > 0 {
 			if entry.IsDeleted && len(entry.Items) == 0 {
 				return invalidBundle("Нельзя создать набор из архивного товара")
@@ -219,8 +231,12 @@ func (auth *accountAuth) saveBundle(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		_, err = tx.Exec(ctx, "UPDATE product SET bundle_items = $2 WHERE id = $1", id, items)
-		entry.Items = items
+		_, err = tx.Exec(ctx, `UPDATE product SET bundle_items = $2, image = COALESCE($3, image),
+			is_price_hidden = COALESCE($4, is_price_hidden) WHERE id = $1`, id, items, input.Image, input.IsPriceHidden)
+		if err != nil {
+			return err
+		}
+		entry, err = readAdminBundle(ctx, tx, id, false)
 		return err
 	})
 	if err != nil {
@@ -302,15 +318,12 @@ func writeBundleError(w http.ResponseWriter, err error) {
 	}
 }
 
-func loadBundleComparisonPrices(ctx context.Context, db database, entries []product) error {
-	if !promotionPricingEnabled(ctx) {
-		return nil
-	}
+func loadBundleDetails(ctx context.Context, db database, entries []product) error {
 	var ids []pgtype.UUID
 	seen := make(map[string]bool)
 	for _, entry := range entries {
 		for _, item := range entry.BundleItems {
-			if item.IsGift || item.VariantID == "" || seen[item.VariantID] {
+			if item.VariantID == "" || seen[item.VariantID] {
 				continue
 			}
 			var id pgtype.UUID
@@ -327,8 +340,9 @@ func loadBundleComparisonPrices(ctx context.Context, db database, entries []prod
 	if err != nil {
 		return err
 	}
+	pricingEnabled := promotionPricingEnabled(ctx)
 	var promos []promotion
-	if len(components) > 0 {
+	if len(components) > 0 && pricingEnabled {
 		promos, err = activePromotions(ctx, db)
 		if err != nil {
 			return err
@@ -336,13 +350,22 @@ func loadBundleComparisonPrices(ctx context.Context, db database, entries []prod
 	}
 	prices := make(map[string]pricedBundleComponent, len(components))
 	for _, component := range components {
-		if !component.IsDeleted && !component.IsPriceHidden && !component.IsBundle {
+		if !component.IsDeleted && !component.IsBundle {
 			price := bestPromotionPrice(component.PriceCents, component.ProductID, promos)
-			prices[component.ID.String()] = pricedBundleComponent{Volume: component.Volume, FinalCents: price.FinalCents}
+			prices[component.ID.String()] = pricedBundleComponent{
+				ProductID: component.ProductID.String(), Volume: component.Volume, FinalCents: price.FinalCents,
+			}
 		}
 	}
 	for i := range entries {
-		entries[i].BundleSeparatePriceCents = bundleComparisonPrice(entries[i].BundleItems, prices)
+		entry := &entries[i]
+		for j := range entry.BundleItems {
+			item := &entry.BundleItems[j]
+			item.ProductID = prices[item.VariantID].ProductID
+		}
+		if pricingEnabled {
+			entry.BundleSeparatePriceCents = bundleComparisonPrice(entry.BundleItems, prices)
+		}
 	}
 	return nil
 }
