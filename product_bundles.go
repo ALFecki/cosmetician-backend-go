@@ -31,6 +31,10 @@ type adminBundle struct {
 	IsPriceHidden bool         `json:"isPriceHidden"`
 }
 
+func (bundle adminBundle) isRemoved() bool {
+	return bundle.IsActive != nil && bundle.IsDeleted && len(bundle.Items) == 0
+}
+
 type bundleComponent struct {
 	ID         pgtype.UUID
 	ProductID  pgtype.UUID
@@ -70,6 +74,7 @@ func (auth *accountAuth) registerAdminBundles(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+path, auth.requireModerator(auth.listBundles))
 	mux.HandleFunc("GET "+path+"/{id}", auth.requireModerator(auth.getBundle))
 	mux.HandleFunc("PUT "+path+"/{id}", auth.requireModerator(auth.saveBundle))
+	mux.HandleFunc("DELETE "+path+"/{id}", auth.requireModerator(auth.deleteBundle))
 }
 
 func (auth *accountAuth) listBundles(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +93,9 @@ func (auth *accountAuth) getBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entry, err := readAdminBundle(r.Context(), auth.db, id, false)
+	if err == nil && entry.isRemoved() {
+		err = pgx.ErrNoRows
+	}
 	if err != nil {
 		writeBundleError(w, err)
 		return
@@ -178,17 +186,13 @@ func (auth *accountAuth) saveBundle(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var entry adminBundle
 	err = pgx.BeginTxFunc(ctx, auth.fullDB, pgx.TxOptions{AccessMode: pgx.ReadWrite, IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := lockBundleConfiguration(ctx, tx); err != nil {
-			return err
-		}
-		// Checkout locks the offer variant before the product.
-		if _, err := tx.Exec(ctx, "SELECT id FROM product_variant WHERE id = $1 AND product_id = $2 FOR UPDATE", managedBundleVariantID(id), id); err != nil {
-			return err
-		}
-		current, err := readAdminBundle(ctx, tx, id, true)
+		current, err := lockAdminBundle(ctx, tx, id)
 		create := errors.Is(err, pgx.ErrNoRows) && hasDetails
 		if err != nil && !create {
 			return err
+		}
+		if current.isRemoved() {
+			return pgx.ErrNoRows
 		}
 		if create || current.IsActive != nil {
 			if !hasDetails {
@@ -244,6 +248,39 @@ func (auth *accountAuth) saveBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, singleResponse{Status: "success", Data: entry})
+}
+
+func (auth *accountAuth) deleteBundle(w http.ResponseWriter, r *http.Request) {
+	id, ok := requestID(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	err := pgx.BeginTxFunc(ctx, auth.fullDB, pgx.TxOptions{AccessMode: pgx.ReadWrite, IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		current, err := lockAdminBundle(ctx, tx, id)
+		if err != nil || len(current.Items) == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE product SET bundle_items = '[]'::jsonb,
+			is_deleted = CASE WHEN $2 THEN true ELSE is_deleted END WHERE id = $1`, id, current.IsActive != nil)
+		return err
+	})
+	if err != nil {
+		writeBundleError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func lockAdminBundle(ctx context.Context, tx pgx.Tx, id pgtype.UUID) (adminBundle, error) {
+	if err := lockBundleConfiguration(ctx, tx); err != nil {
+		return adminBundle{}, err
+	}
+	// Checkout locks the offer variant before the product.
+	if _, err := tx.Exec(ctx, "SELECT id FROM product_variant WHERE id = $1 AND product_id = $2 FOR UPDATE", managedBundleVariantID(id), id); err != nil {
+		return adminBundle{}, err
+	}
+	return readAdminBundle(ctx, tx, id, true)
 }
 
 func lockBundleConfiguration(ctx context.Context, tx pgx.Tx) error {
@@ -388,4 +425,19 @@ func bundleComparisonPrice(items []bundleItem, prices map[string]pricedBundleCom
 		return nil
 	}
 	return &total
+}
+
+type productBundleLink struct {
+	ID    pgtype.UUID `json:"id"`
+	Title string      `json:"title"`
+}
+
+func publishedProductBundles(ctx context.Context, db database, id pgtype.UUID) ([]productBundleLink, error) {
+	return queryStructs[productBundleLink](ctx, db, `SELECT b.id, b.title FROM product b
+		WHERE b.id <> $1 AND b.is_deleted IS NOT TRUE AND b.bundle_items <> '[]'::jsonb
+		AND EXISTS (
+			SELECT 1 FROM product_variant v WHERE v.product_id = $1 AND v.is_deleted IS NOT TRUE
+			AND b.bundle_items @> jsonb_build_array(jsonb_build_object('variantId', v.id))
+		)
+		ORDER BY b.title, b.id`, id)
 }

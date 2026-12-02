@@ -31,9 +31,10 @@ type product struct {
 	CreatedAt     apiTime        `json:"createdAt"`
 	UpdatedAt     apiTime        `json:"updatedAt"`
 
-	IsManagedBundle          bool         `json:"isManagedBundle,omitempty"`
-	BundleItems              []bundleItem `json:"bundleItems,omitempty"`
-	BundleSeparatePriceCents *int64       `json:"bundleSeparatePriceCents,omitempty"`
+	IsManagedBundle          bool                `json:"isManagedBundle,omitempty"`
+	BundleItems              []bundleItem        `json:"bundleItems,omitempty"`
+	BundleSeparatePriceCents *int64              `json:"bundleSeparatePriceCents,omitempty"`
+	Bundles                  []productBundleLink `json:"bundles,omitempty"`
 }
 
 type productTaxon struct {
