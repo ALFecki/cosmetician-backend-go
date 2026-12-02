@@ -72,6 +72,13 @@ func productListHandler(db database) http.HandlerFunc {
 	}
 }
 
+const publicBundleProduct = `(p.product_type_id <> '` + managedBundleTypeID + `' OR p.is_deleted IS NOT TRUE)`
+
+const publicBundleVariant = `NOT EXISTS (
+	SELECT 1 FROM product p WHERE p.id = product_variant.product_id
+	AND p.product_type_id = '` + managedBundleTypeID + `' AND p.is_deleted IS TRUE
+)`
+
 func productListSQL(values url.Values, filter listFilter) (string, []any, error) {
 	if values.Has("productScope") || values.Has("productType") {
 		return "", nil, errors.New("unsupported product filter")
@@ -80,6 +87,8 @@ func productListSQL(values url.Values, filter listFilter) (string, []any, error)
 	var args []any
 	if !filter.includeDeleted {
 		clauses = append(clauses, "p.is_deleted IS NOT TRUE")
+	} else {
+		clauses = append(clauses, publicBundleProduct)
 	}
 	for _, field := range []struct{ key, column string }{
 		{"title", "p.title"}, {"fullTitle", "p.full_title"}, {"description", "p.description"},
@@ -202,7 +211,7 @@ func productDetailHandler(db database) http.HandlerFunc {
 			return
 		}
 		ctx := r.Context()
-		rows, err := db.Query(ctx, productSelect+" WHERE p.id = $1", id)
+		rows, err := db.Query(ctx, productSelect+" WHERE p.id = $1 AND "+publicBundleProduct, id)
 		if err != nil {
 			databaseFailure(w, "get product", err)
 			return
@@ -248,7 +257,7 @@ func variantListHandler(db database) http.HandlerFunc {
 			writeQueryError(w, err)
 			return
 		}
-		clauses := []string{"TRUE"}
+		clauses := []string{publicBundleVariant}
 		var args []any
 		if !filter.includeDeleted {
 			clauses = append(clauses, "is_deleted IS NOT TRUE")
@@ -305,7 +314,7 @@ func variantDetailHandler(db database) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		entries, err := queryStructs[variant](r.Context(), db, variantSelect+" WHERE id = $1", id)
+		entries, err := queryStructs[variant](r.Context(), db, variantSelect+" WHERE id = $1 AND "+publicBundleVariant, id)
 		if err != nil {
 			databaseFailure(w, "get product variant", err)
 			return

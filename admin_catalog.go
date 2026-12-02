@@ -112,6 +112,10 @@ func (dictionary dictionaryWrite) save(db cartDatabase) http.HandlerFunc {
 			if !ok {
 				return
 			}
+			if bundleDictionaryEntry(dictionary.table, rowID.String()) {
+				writeText(w, http.StatusConflict, "Запись используется для наборов")
+				return
+			}
 			id = rowID.Bytes
 		}
 
@@ -171,8 +175,17 @@ func deleteCatalogRow(db cartDatabase, table string, purge bool) http.HandlerFun
 		if !ok {
 			return
 		}
+		if bundleDictionaryEntry(table, id.String()) {
+			writeText(w, http.StatusConflict, "Запись используется для наборов")
+			return
+		}
 		ctx := r.Context()
 		err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadWrite}, func(tx pgx.Tx) error {
+			if table == "product" {
+				if err := checkCatalogBundleMutation(ctx, tx, &id, nil); err != nil {
+					return err
+				}
+			}
 			var savedID uuid.UUID
 			err := tx.QueryRow(ctx, query+" RETURNING id", id).Scan(&savedID)
 			var dbErr *pgconn.PgError
@@ -202,7 +215,7 @@ func writeCatalogResult(w http.ResponseWriter, entry any, err error) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	if errors.Is(err, errCatalogOrderReference) || errors.Is(err, errCatalogReference) {
+	if errors.Is(err, errCatalogOrderReference) || errors.Is(err, errCatalogReference) || errors.Is(err, errManagedBundleMutation) {
 		writeText(w, http.StatusConflict, err.Error())
 		return
 	}
