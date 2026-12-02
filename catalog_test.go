@@ -137,6 +137,16 @@ func catalogFixture(t *testing.T, schemaAndRows ...string) (context.Context, pgx
 			t.Fatalf("apply %s: %v", file, err)
 		}
 	}
+	if slices.Contains(schemaAndRows, "catalog_schema.sql") {
+		const migration = "migrations/0007_banner_typography.sql"
+		sql, err := os.ReadFile(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+			t.Fatalf("apply %s: %v", migration, err)
+		}
+	}
 	if slices.Contains(schemaAndRows, "product_schema.sql") {
 		if _, err := tx.Exec(ctx, `ALTER TABLE product_variant ADD COLUMN price_cents bigint, ADD COLUMN cost_price_cents bigint;
 			UPDATE product_variant SET price_cents = round(price::text::numeric * 100), cost_price_cents = round(cost_price::text::numeric * 100)`); err != nil {

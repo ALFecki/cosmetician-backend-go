@@ -35,6 +35,8 @@ ARTICLE_PROOF = "articles-migration.json"
 ARTICLE_SQL = (Path(__file__).resolve().parent.parent / "migrations" / ARTICLE_MIGRATION).read_text()
 COLLECTIONS_MIGRATION = "0006_product_collections.sql"
 COLLECTIONS_PROOF = "product-collections-migration.json"
+BANNER_TYPOGRAPHY_MIGRATION = "0007_banner_typography.sql"
+BANNER_TYPOGRAPHY_PROOF = "banner-typography-migration.json"
 MIGRATIONS = Path(__file__).resolve().parent.parent / "migrations"
 
 
@@ -58,20 +60,20 @@ def install_article_proof(operations):
     return article
 
 
-def collection_release(operations):
+def additive_release(operations, filename=COLLECTIONS_MIGRATION):
     before = {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in MIGRATIONS.glob("*.sql") if path.name < COLLECTIONS_MIGRATION
+        for path in MIGRATIONS.glob("*.sql") if path.name < filename
     }
-    sql = (MIGRATIONS / COLLECTIONS_MIGRATION).read_bytes()
+    sql = (MIGRATIONS / filename).read_bytes()
     digest = hashlib.sha256(sql).hexdigest()
     old = {**operations.old, "go_migrations": before}
-    new = {**operations.new, "go_migrations": {**before, COLLECTIONS_MIGRATION: digest}}
+    new = {**operations.new, "go_migrations": {**before, filename: digest}}
     proof = {
-        **operations.proof, "migration": COLLECTIONS_MIGRATION, "sql_sha256": digest,
+        **operations.proof, "migration": filename, "sql_sha256": digest,
         "before": before, "after": new["go_migrations"],
     }
-    (operations.root / "go-migrations" / COLLECTIONS_MIGRATION).write_bytes(sql)
+    (operations.root / "go-migrations" / filename).write_bytes(sql)
     return old, new, proof
 
 
@@ -335,7 +337,7 @@ class CollectionMigrationProofTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.operations = LocalOperations(self.root)
-        self.old, self.new, self.proof = collection_release(self.operations)
+        self.old, self.new, self.proof = additive_release(self.operations)
         self.operations.ledger = self.proof["before"]
         self.proof_path = self.root / COLLECTIONS_PROOF
 
@@ -431,6 +433,38 @@ class PostgreSQLMigrationTests(unittest.TestCase):
         self.assertEqual(self.execute(f"SELECT count(*) FROM {self.schema}.catalog_price_migration_marker"), "0")
         migration.apply_migration(operations, operations.old, operations.new)
         migration.check_release_schema(operations, operations.old)
+
+    def test_banner_typography_migration_preserves_existing_banners_and_allows_rollback(self):
+        operations = self.operations
+        old, new, proof = additive_release(operations, BANNER_TYPOGRAPHY_MIGRATION)
+        table = f"{self.schema}.banner"
+        self.execute(f"CREATE TABLE {table}(id integer PRIMARY KEY, title text, sort_order integer)")
+        self.execute(f"INSERT INTO {table}(id,title,sort_order) VALUES (1,'Welcome',8),(2,'Offers',15)")
+        self.execute(f"TRUNCATE {self.schema}.skviderm_go_migrations")
+        for filename, digest in proof["before"].items():
+            self.execute(f"INSERT INTO {self.schema}.skviderm_go_migrations VALUES ('{filename}', '{digest}')")
+        path = self.root / BANNER_TYPOGRAPHY_PROOF
+        operations.state["operation"]["candidate"] = new
+
+        with self.assertRaises(ValueError):
+            migration.apply_migration(operations, old, new)
+        path.write_text(json.dumps(proof))
+        migration.apply_migration(operations, old, new)
+        self.assertEqual(self.read_ledger(), new["go_migrations"])
+        self.assertEqual(self.execute(f"SELECT title,sort_order,typography FROM {table} ORDER BY id"),
+                         "Welcome|8|{}\nOffers|15|{}")
+
+        self.execute(f"UPDATE {table} SET typography = '{{\"title\":{{\"color\":\"#123456\"}}}}' WHERE id = 1")
+        migration.check_release_schema(operations, old)
+        migration.check_deployment(operations, old, old)
+        migration.apply_migration(operations, old, new)
+        self.assertEqual(self.execute(f"SELECT typography #>> '{{title,color}}' FROM {table} WHERE id = 1"), "#123456")
+
+        proof["before"][COLLECTIONS_MIGRATION] = "e" * 64
+        proof["after"][COLLECTIONS_MIGRATION] = "e" * 64
+        path.write_text(json.dumps(proof))
+        with self.assertRaisesRegex(ValueError, "compatibility"):
+            migration.trusted_proof(operations, BANNER_TYPOGRAPHY_MIGRATION)
 
     def test_only_receipt_read_and_insert_are_granted_to_the_configured_role(self):
         operations = self.operations
@@ -552,7 +586,7 @@ class PostgreSQLMigrationTests(unittest.TestCase):
 
     def test_collection_migration_persists_data_across_rollback_and_grants_only_runtime_access(self):
         operations = self.operations
-        old, new, proof = collection_release(operations)
+        old, new, proof = additive_release(operations)
         (self.root / COLLECTIONS_PROOF).write_text(json.dumps(proof))
         operations.state["operation"]["candidate"] = new
         values = ",".join(f"('{name}', '{digest}')" for name, digest in proof["before"].items())
@@ -762,7 +796,7 @@ class PatchedOperationsTests(unittest.TestCase):
 
     def test_collection_deploy_requires_proof_and_rollback_preserves_the_expanded_ledger(self):
         operations = self.operations
-        operations.old, operations.new, proof = collection_release(operations)
+        operations.old, operations.new, proof = additive_release(operations)
         operations.ledger, operations.after = proof["before"], proof["after"]
         operations.state["current"] = operations.old
         with self.assertRaises(ValueError):

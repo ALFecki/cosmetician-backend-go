@@ -55,16 +55,17 @@ type brand struct {
 }
 
 type banner struct {
-	ID         pgtype.UUID `json:"id"`
-	Title      string      `json:"title"`
-	Subtitle   string      `json:"subtitle"`
-	Image      string      `json:"image"`
-	ButtonText string      `json:"buttonText"`
-	ButtonLink string      `json:"buttonLink"`
-	SortOrder  int32       `json:"sortOrder"`
-	IsActive   bool        `json:"isActive"`
-	CreatedAt  apiTime     `json:"createdAt"`
-	UpdatedAt  apiTime     `json:"updatedAt"`
+	ID         pgtype.UUID      `json:"id"`
+	Title      string           `json:"title"`
+	Subtitle   string           `json:"subtitle"`
+	Image      string           `json:"image"`
+	ButtonText string           `json:"buttonText"`
+	ButtonLink string           `json:"buttonLink"`
+	SortOrder  int32            `json:"sortOrder"`
+	IsActive   bool             `json:"isActive"`
+	CreatedAt  apiTime          `json:"createdAt"`
+	UpdatedAt  apiTime          `json:"updatedAt"`
+	Typography bannerTypography `json:"typography,omitempty"`
 }
 
 type catalogResource struct {
@@ -227,7 +228,7 @@ func listCatalog(ctx context.Context, db database, resource catalogResource, que
 	return result, rows.Err()
 }
 
-const bannerColumns = "id, title, subtitle, image, button_text, button_link, sort_order, is_active, created_at, updated_at"
+const bannerColumns = "id, title, subtitle, image, button_text, button_link, sort_order, is_active, created_at, updated_at, typography"
 
 func listBanners(ctx context.Context, db database, includeHidden, includeHome bool) ([]banner, error) {
 	entries, err := queryStructs[banner](ctx, db, "SELECT "+bannerColumns+
@@ -250,6 +251,6 @@ func listBanners(ctx context.Context, db database, includeHidden, includeHome bo
 func scanBanner(row pgx.Row) (banner, error) {
 	var value banner
 	err := row.Scan(&value.ID, &value.Title, &value.Subtitle, &value.Image, &value.ButtonText,
-		&value.ButtonLink, &value.SortOrder, &value.IsActive, &value.CreatedAt, &value.UpdatedAt)
+		&value.ButtonLink, &value.SortOrder, &value.IsActive, &value.CreatedAt, &value.UpdatedAt, &value.Typography)
 	return value, err
 }

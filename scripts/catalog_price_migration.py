@@ -17,6 +17,15 @@ PRODUCT_COLLECTIONS_PARENT_LEDGER = {
     "0004_articles.sql": "aa461e066f22058667cb5576822087706e5cd100587e0aa8906cc0240081a552",
     "0005_article_media.sql": "b37652eb6171e9f56238a0ff6e84ab672165f91ca4ac8c724b9bd7ca698234a4",
 }
+BANNER_TYPOGRAPHY = "0007_banner_typography.sql"
+BANNER_TYPOGRAPHY_SQL_SHA256 = "6e40783ab8e9aa96e6e4d34e80dd6f2ff26725bf1d0b894bb4906be631446306"
+BANNER_TYPOGRAPHY_PARENT_LEDGER = {
+    **PRODUCT_COLLECTIONS_PARENT_LEDGER, PRODUCT_COLLECTIONS: PRODUCT_COLLECTIONS_SQL_SHA256,
+}
+REVIEWED_SOURCES = {
+    PRODUCT_COLLECTIONS: (PRODUCT_COLLECTIONS_PARENT_LEDGER, PRODUCT_COLLECTIONS_SQL_SHA256),
+    BANNER_TYPOGRAPHY: (BANNER_TYPOGRAPHY_PARENT_LEDGER, BANNER_TYPOGRAPHY_SQL_SHA256),
+}
 APPROVALS = {
     MIGRATION: (PROOF, "catalog_price_operation", "SELECT, INSERT", "applying-catalog-price-migration"),
     "0004_articles.sql": (
@@ -28,6 +37,10 @@ APPROVALS = {
     PRODUCT_COLLECTIONS: (
         "product-collections-migration.json", "product_collection", "SELECT, INSERT, UPDATE",
         "applying-product-collections-migration",
+    ),
+    BANNER_TYPOGRAPHY: (
+        "banner-typography-migration.json", "banner", "SELECT, INSERT, UPDATE",
+        "applying-banner-typography-migration",
     ),
 }
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
@@ -84,10 +97,9 @@ def trusted_proof(operations, migration=MIGRATION):
         }
     ):
         raise ValueError("Invalid Go migration compatibility proof")
-    if migration == PRODUCT_COLLECTIONS and (
-        before != PRODUCT_COLLECTIONS_PARENT_LEDGER or proof["sql_sha256"] != PRODUCT_COLLECTIONS_SQL_SHA256
-    ):
-        raise ValueError("Product collections compatibility proof differs from the reviewed Go migration source")
+    reviewed_source = REVIEWED_SOURCES.get(migration)
+    if reviewed_source is not None and (before, proof["sql_sha256"]) != reviewed_source:
+        raise ValueError("Go migration compatibility proof differs from the reviewed source")
     return proof
 
 
