@@ -249,6 +249,7 @@ func testCartDatabase(t *testing.T, additionalFixtures ...string) *pgxpool.Pool 
 	fixtures := []string{
 		"testdata/account_schema.sql", "testdata/account_rows.sql",
 		"testdata/catalog_schema.sql", "testdata/catalog_rows.sql",
+		"migrations/0007_banner_typography.sql",
 		"testdata/product_schema.sql", "testdata/product_rows.sql",
 		"testdata/cart_storage_schema.sql", "migrations/0001_cart_add_operation.sql",
 	}

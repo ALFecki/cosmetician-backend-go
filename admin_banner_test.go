@@ -1,13 +1,19 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const adminBannerPath = "/api/admin/banner"
@@ -27,6 +33,7 @@ func TestAdminBannerAuthorization(t *testing.T) {
 		{http.MethodGet, adminBannerPath + "/" + hiddenTestBanner},
 		{http.MethodPost, adminBannerPath},
 		{http.MethodPatch, adminBannerPath + "/" + hiddenTestBanner},
+		{http.MethodPatch, adminBannerPath + "/order"},
 		{http.MethodDelete, adminBannerPath + "/" + hiddenTestBanner},
 	} {
 		for _, tc := range []struct {
@@ -241,4 +248,219 @@ func TestEditableHomeBanner(t *testing.T) {
 		t.Fatalf("welcome banner edits were lost: %+v", updated)
 	}
 	assertCartStatus(t, newCartRequest(t, handler, http.MethodDelete, path, nil, admin), http.StatusConflict)
+}
+
+func TestBannerTypographyRoundTrip(t *testing.T) {
+	pool := testCartDatabase(t)
+	key := []byte("test-only")
+	handler := newHandler(pool, nil, &accountAuth{db: pool, bannerDB: pool, key: key}, false)
+	moderator := profileCookie(t, key, testModeratorID, false, true, false)
+	const typography = `{"title":{"color":"#12aBcF","weight":700,"italic":false,"lineHeight":1.1},"subtitle":{"weight":600,"italic":true,"lineHeight":1.8},"button":{"color":"#ffffff","weight":400}}`
+	var want any
+	if err := json.Unmarshal([]byte(typography), &want); err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Data struct {
+			ID         string
+			Typography any
+		}
+	}
+	created := bannerRawRequest(t, handler, http.MethodPost, adminBannerPath, `{"image":"assets/test.png","isActive":true,"typography":`+typography+`}`, moderator, "fixture-csrf")
+	readOrderHistory(t, created, &response)
+	if !reflect.DeepEqual(response.Data.Typography, want) {
+		t.Fatalf("create did not return the saved typography: %s", created.Body)
+	}
+
+	path := adminBannerPath + "/" + response.Data.ID
+	edited := bannerRawRequest(t, handler, http.MethodPatch, path, `{"title":"Updated title"}`, moderator, "fixture-csrf")
+	response.Data.Typography = nil
+	readOrderHistory(t, edited, &response)
+	if !reflect.DeepEqual(response.Data.Typography, want) {
+		t.Fatalf("legacy edit discarded the saved typography: %s", edited.Body)
+	}
+
+	var public listResponse[struct {
+		ID         string
+		Typography any
+	}]
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodGet, "/api/banner", nil, nil), &public)
+	found := false
+	for _, entry := range public.Data {
+		if entry.ID == response.Data.ID {
+			found = true
+			if !reflect.DeepEqual(entry.Typography, want) {
+				t.Fatalf("public typography = %v, want %v", entry.Typography, want)
+			}
+		} else if entry.Typography != nil {
+			t.Fatalf("legacy banner %s acquired typography: %v", entry.ID, entry.Typography)
+		}
+	}
+	if !found {
+		t.Fatal("published banner missing from the public feed")
+	}
+
+	reset := bannerRawRequest(t, handler, http.MethodPatch, path, `{"typography":{}}`, moderator, "fixture-csrf")
+	assertCartStatus(t, reset, http.StatusOK)
+	detail := newCartRequest(t, handler, http.MethodGet, path, nil, moderator)
+	assertCartStatus(t, detail, http.StatusOK)
+	if strings.Contains(detail.Body.String(), "typography") {
+		t.Fatalf("reset typography should use the legacy defaults: %s", detail.Body)
+	}
+}
+
+func TestBannerRejectsInvalidTypography(t *testing.T) {
+	pool := testCartDatabase(t)
+	key := []byte("test-only")
+	handler := newHandler(pool, nil, &accountAuth{db: pool, bannerDB: pool, key: key}, false)
+	moderator := profileCookie(t, key, testModeratorID, false, true, false)
+	for _, tc := range []struct {
+		name, typography string
+	}{
+		{"null", `null`},
+		{"array", `[]`},
+		{"unknown part", `{"image":{"color":"#abcdef"}}`},
+		{"null part", `{"title":null}`},
+		{"font family", `{"title":{"fontFamily":"serif"}}`},
+		{"font size", `{"subtitle":{"fontSize":12}}`},
+		{"arbitrary CSS", `{"title":{"style":"color: red"}}`},
+		{"color expression", `{"button":{"color":"var(--custom)"}}`},
+		{"short color", `{"title":{"color":"#fff"}}`},
+		{"unsupported weight", `{"title":{"weight":800}}`},
+		{"string weight", `{"title":{"weight":"700"}}`},
+		{"string italic", `{"subtitle":{"italic":"false"}}`},
+		{"null italic", `{"title":{"italic":null}}`},
+		{"small line height", `{"title":{"lineHeight":1.09}}`},
+		{"large line height", `{"title":{"lineHeight":1.81}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"image":"assets/test.png","typography":` + tc.typography + `}`
+			assertCartStatus(t, bannerRawRequest(t, handler, http.MethodPost, adminBannerPath, body, moderator, "fixture-csrf"), http.StatusBadRequest)
+			path := adminBannerPath + "/" + hiddenTestBanner
+			assertCartStatus(t, bannerRawRequest(t, handler, http.MethodPatch, path, body, moderator, "fixture-csrf"), http.StatusBadRequest)
+		})
+	}
+}
+
+func TestAdminBannerOrder(t *testing.T) {
+	pool := testCartDatabase(t)
+	key := []byte("test-only")
+	handler := newHandler(pool, nil, &accountAuth{db: pool, bannerDB: pool, key: key}, false)
+	moderator := profileCookie(t, key, testModeratorID, false, true, false)
+	reorder := func(ids []string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(map[string][]string{"orderedIds": ids})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bannerRawRequest(t, handler, http.MethodPatch, adminBannerPath+"/order", string(body), moderator, "fixture-csrf")
+	}
+	order := []string{
+		"00000000-0000-4000-8000-000000000304",
+		hiddenTestBanner,
+		"00000000-0000-4000-8000-000000000302",
+		homeBannerID,
+		"00000000-0000-4000-8000-000000000301",
+	}
+	duplicate := slices.Clone(order)
+	duplicate[0] = hiddenTestBanner
+	unknown := slices.Clone(order)
+	unknown[0] = "00000000-0000-4000-8000-000000000399"
+	missingWelcome := slices.Delete(slices.Clone(order), 3, 4)
+	for _, ids := range [][]string{nil, {}, order[1:], missingWelcome, duplicate, unknown} {
+		assertCartStatus(t, reorder(ids), http.StatusBadRequest)
+	}
+	var stored int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM banner WHERE id = $1", homeBannerID).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("invalid order created the welcome banner: count=%d err=%v", stored, err)
+	}
+	assertOrder := func(response *httptest.ResponseRecorder) {
+		t.Helper()
+		var got listResponse[banner]
+		readOrderHistory(t, response, &got)
+		if got.Status != "success" || got.Length != len(order) || len(got.Data) != len(order) {
+			t.Fatalf("order returned the wrong list: %s", response.Body)
+		}
+		for position, id := range order {
+			if got.Data[position].ID.String() != id || got.Data[position].SortOrder != int32(position) {
+				t.Fatalf("position %d = %+v, want %s", position, got.Data[position], id)
+			}
+		}
+		if got.Data[1].IsActive || !got.Data[3].IsActive {
+			t.Fatal("reordering changed banner visibility")
+		}
+	}
+	assertOrder(reorder(order))
+	assertOrder(newCartRequest(t, handler, http.MethodGet, adminBannerPath, nil, moderator))
+
+	var feed listResponse[banner]
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodGet, "/api/banner?home=true", nil, nil), &feed)
+	if feed.Length != 4 || feed.Data[0].ID.String() != order[0] || feed.Data[2].ID.String() != homeBannerID {
+		t.Fatalf("public banner order or visibility changed unexpectedly: %+v", feed.Data)
+	}
+}
+
+func TestAdminBannerOrderRejectsConcurrentMembershipChange(t *testing.T) {
+	for _, tc := range []struct {
+		name, mutation string
+	}{
+		{"create", `INSERT INTO banner (title, subtitle, image, button_text, button_link, sort_order, is_active)
+			VALUES ('New banner', '', 'assets/test.png', '', '', 1, false)`},
+		{"delete", "DELETE FROM banner WHERE id = '" + hiddenTestBanner + "'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := testCartDatabase(t)
+			key := []byte("test-only")
+			handler := newHandler(pool, nil, &accountAuth{db: pool, bannerDB: pool, key: key}, false)
+			moderator := profileCookie(t, key, testModeratorID, false, true, false)
+			var original listResponse[banner]
+			readOrderHistory(t, newCartRequest(t, handler, http.MethodGet, adminBannerPath, nil, moderator), &original)
+			ids := make([]string, len(original.Data))
+			for i, entry := range original.Data {
+				ids[len(ids)-1-i] = entry.ID.String()
+			}
+			body, err := json.Marshal(map[string][]string{"orderedIds": ids})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tx, err := pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadWrite})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			if _, err := tx.Exec(t.Context(), tc.mutation); err != nil {
+				t.Fatal(err)
+			}
+			responses := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				responses <- bannerRawRequest(t, handler, http.MethodPatch, adminBannerPath+"/order", string(body), moderator, "fixture-csrf")
+			}()
+			wait, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				var waiting bool
+				err := tx.QueryRow(wait, "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation = 'banner'::regclass AND NOT granted)").Scan(&waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+				select {
+				case response := <-responses:
+					t.Fatalf("reorder finished before the concurrent %s committed: %d %s", tc.name, response.Code, response.Body)
+				case <-wait.Done():
+					t.Fatalf("reorder did not wait for the concurrent %s", tc.name)
+				case <-tick.C:
+				}
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			assertCartStatus(t, <-responses, http.StatusBadRequest)
+		})
+	}
 }

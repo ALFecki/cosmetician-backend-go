@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import install_article_media_migration
+import install_banner_typography_migration
 import install_product_collections_migration
 
 
@@ -81,6 +82,10 @@ class ArticleMediaInstallerTests(unittest.TestCase):
 
 class ProductCollectionsInstallerTests(ArticleMediaInstallerTests):
     installer = install_product_collections_migration
+
+
+class BannerTypographyInstallerTests(ArticleMediaInstallerTests):
+    installer = install_banner_typography_migration
 
 
 if __name__ == "__main__":
