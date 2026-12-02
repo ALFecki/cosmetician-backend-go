@@ -59,6 +59,8 @@ func TestCutoverPromoCodeWriteContract(t *testing.T) {
 
 func TestCutoverCartAndAdminStatusSharePersistedOrder(t *testing.T) {
 	pool := testCartDatabase(t, "testdata/order_history_schema.sql", "testdata/checkout_confirmation_schema.sql")
+	catalogPriceFixtureWrite(t, pool, `UPDATE product SET bundle_items = '[{"name":"Пробник","quantity":1,"isGift":true}]'
+		WHERE id = '00000000-0000-4000-8000-000000000501'`)
 	key := []byte("commerce-fixture")
 	auth := &accountAuth{db: pool, key: key, cartDB: pool, confirmation: &checkoutConfirmation{}}
 	handler := testCommerceHandler(auth, nil)
@@ -74,7 +76,14 @@ func TestCutoverCartAndAdminStatusSharePersistedOrder(t *testing.T) {
 		t.Fatalf("unexpected cart after add: %+v", updated)
 	}
 	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodPatch, path, `{"status":"Completed"}`, buyer, "fixture-csrf"), http.StatusBadRequest)
-	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodPatch, path, `{"status":"Completed"}`, admin, "fixture-csrf"), http.StatusOK)
+	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodPatch, path, `{"status":"Checked"}`, admin, "fixture-csrf"), http.StatusOK)
+	catalogPriceFixtureWrite(t, pool, `UPDATE product SET bundle_items = '[{"name":"Упаковка","quantity":1,"isGift":true}]'
+		WHERE id = '00000000-0000-4000-8000-000000000501'`)
+	var completed struct{ Data order }
+	readOrderHistory(t, bannerRawRequest(t, handler, http.MethodPatch, path, `{"status":"Completed"}`, admin, "fixture-csrf"), &completed)
+	if products := completed.Data.Products; len(products) != 1 || len(products[0].BundleItems) != 1 || products[0].BundleItems[0].Name != "Пробник" {
+		t.Fatalf("admin status change lost original bundle composition: %+v", products)
+	}
 	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodPatch, path, `{"comment":"changed"}`, buyer, "fixture-csrf"), http.StatusConflict)
 }
 

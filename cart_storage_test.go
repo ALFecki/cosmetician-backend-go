@@ -258,6 +258,7 @@ func testCartDatabase(t *testing.T, additionalFixtures ...string) *pgxpool.Pool 
 	}
 	fixtures = append(fixtures, additionalFixtures...)
 	fixtures = append(fixtures, "migrations/0003_catalog_price_cents.sql")
+	fixtures = append(fixtures, "migrations/0008_product_bundles.sql")
 	for _, path := range fixtures {
 		raw, err := os.ReadFile(path)
 		if err != nil {

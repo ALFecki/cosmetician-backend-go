@@ -64,6 +64,7 @@ func newHandler(db database, images *imageStore, accounts *accountAuth, checkout
 			accounts.registerCatalogWrites(mux, accounts.fullDB)
 			accounts.registerAdminArticles(mux)
 			accounts.registerAdminCollections(mux)
+			accounts.registerAdminBundles(mux)
 			accounts.registerLegacyCommerce(mux, accounts.fullDB, accounts.orderMailer)
 			if images != nil {
 				accounts.registerImageUpload(mux, images)

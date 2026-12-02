@@ -93,6 +93,10 @@ func publicCollection(db database) http.HandlerFunc {
 		if promotionPricingEnabled(ctx) {
 			applyProductPromotionPrices(result.Products)
 		}
+		if err := loadBundleComparisonPrices(ctx, db, result.Products); err != nil {
+			writeCollectionError(w, err)
+			return
+		}
 		writeJSON(w, singleResponse{Status: "success", Data: result})
 	}
 }

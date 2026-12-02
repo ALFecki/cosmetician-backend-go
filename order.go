@@ -40,11 +40,12 @@ type order struct {
 }
 
 type orderProduct struct {
-	Product             product `json:"product"`
-	Variant             variant `json:"variant"`
-	Quantity            int32   `json:"quantity"`
-	HistoricalPrice     float32 `json:"historicalPrice"`
-	HistoricalCostPrice float32 `json:"historicalCostPrice"`
+	Product             product      `json:"product"`
+	Variant             variant      `json:"variant"`
+	Quantity            int32        `json:"quantity"`
+	HistoricalPrice     float32      `json:"historicalPrice"`
+	HistoricalCostPrice float32      `json:"historicalCostPrice"`
+	BundleItems         []bundleItem `json:"bundleItems,omitempty"`
 }
 
 const orderSummaryColumns = `o.id, o.order_id, o.person_id, o.status::text, o.payment_status::text,
@@ -74,6 +75,7 @@ func loadOrderProducts(ctx context.Context, db database, orders []order) error {
 		Quantity            int32
 		HistoricalPrice     float32
 		HistoricalCostPrice float32
+		BundleItems         []bundleItem
 	}](ctx, db, `
 		SELECT op.order_id, v.id, v.product_id, v.volume,
 		       v.cost_price_cents::double precision / 100, v.price_cents::double precision / 100, v.is_default,
@@ -81,7 +83,8 @@ func loadOrderProducts(ctx context.Context, db database, orders []order) error {
 		       CASE WHEN op.unit_price IS NOT NULL AND op.unit_cost_price IS NOT NULL THEN op.unit_price
 		            ELSE COALESCE(h.price, v.price) END,
 		       CASE WHEN op.unit_price IS NOT NULL AND op.unit_cost_price IS NOT NULL THEN op.unit_cost_price
-		            ELSE COALESCE(h.cost_price, v.cost_price) END
+		            ELSE COALESCE(h.cost_price, v.cost_price) END,
+		       op.bundle_items
 		FROM order_product op
 		JOIN "order" o ON o.id = op.order_id
 		JOIN product_variant v ON v.id = op.variant_id
@@ -112,10 +115,11 @@ func loadOrderProducts(ctx context.Context, db database, orders []order) error {
 		if !exists {
 			continue
 		}
+		p.BundleItems = nil
 		entry := byID[line.OrderID]
 		entry.Products = append(entry.Products, orderProduct{
 			Product: p, Variant: line.variant, Quantity: line.Quantity,
-			HistoricalPrice: line.HistoricalPrice, HistoricalCostPrice: line.HistoricalCostPrice,
+			HistoricalPrice: line.HistoricalPrice, HistoricalCostPrice: line.HistoricalCostPrice, BundleItems: line.BundleItems,
 		})
 	}
 	return nil

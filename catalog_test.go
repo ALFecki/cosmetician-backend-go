@@ -148,8 +148,14 @@ func catalogFixture(t *testing.T, schemaAndRows ...string) (context.Context, pgx
 		}
 	}
 	if slices.Contains(schemaAndRows, "product_schema.sql") {
-		if _, err := tx.Exec(ctx, `ALTER TABLE product_variant ADD COLUMN price_cents bigint, ADD COLUMN cost_price_cents bigint;
+		if _, err := tx.Exec(ctx, `ALTER TABLE product ADD COLUMN bundle_items jsonb NOT NULL DEFAULT '[]'::jsonb;
+			ALTER TABLE product_variant ADD COLUMN price_cents bigint, ADD COLUMN cost_price_cents bigint;
 			UPDATE product_variant SET price_cents = round(price::text::numeric * 100), cost_price_cents = round(cost_price::text::numeric * 100)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if slices.Contains(schemaAndRows, "cart_storage_schema.sql") {
+		if _, err := tx.Exec(ctx, `ALTER TABLE order_product ADD COLUMN bundle_items jsonb NOT NULL DEFAULT '[]'::jsonb`); err != nil {
 			t.Fatal(err)
 		}
 	}

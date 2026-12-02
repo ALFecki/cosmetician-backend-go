@@ -343,8 +343,13 @@ func saveConfirmedItems(ctx context.Context, tx pgx.Tx, id uuid.UUID, products [
 		return err
 	}
 	for _, line := range products {
-		_, err := tx.Exec(ctx, `INSERT INTO order_product (order_id, variant_id, quantity, unit_price, unit_cost_price)
-			VALUES ($1, $2, $3, $4, $5)`, id, line.Variant.ID, line.Quantity, float32(line.Variant.Price), float32(line.Variant.CostPrice))
+		bundleItems := line.Product.BundleItems
+		if bundleItems == nil {
+			bundleItems = []bundleItem{}
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO order_product (order_id, variant_id, quantity, unit_price, unit_cost_price, bundle_items)
+			VALUES ($1, $2, $3, $4, $5, $6)`,
+			id, line.Variant.ID, line.Quantity, float32(line.Variant.Price), float32(line.Variant.CostPrice), bundleItems)
 		if err != nil {
 			return err
 		}

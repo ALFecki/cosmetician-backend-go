@@ -196,6 +196,53 @@ func TestCheckoutRejectsTotalsThatLoseCentsWhenStored(t *testing.T) {
 	}
 }
 
+func TestCheckoutKeepsBundleCompositionAfterCatalogChanges(t *testing.T) {
+	pool := testCartDatabase(t, "testdata/checkout_confirmation_schema.sql")
+	catalogPriceFixtureWrite(t, pool, `UPDATE product SET bundle_items = '[
+		{"variantId":"00000000-0000-4000-8000-000000000604","name":"Бета: сыворотка","volume":50,"quantity":1,"isGift":false},
+		{"name":"Пробник","quantity":2,"isGift":true}]'
+		WHERE id = '00000000-0000-4000-8000-000000000501'`)
+	key := []byte("test-only")
+	auth := &accountAuth{db: pool, cartDB: pool, key: key, confirmation: &checkoutConfirmation{guestEnabled: true}}
+	handler := newHandler(pool, nil, auth, true)
+	account := profileCookie(t, key, testAccountID, false, false, false)
+	items := []cartItem{{VariantID: uuid.MustParse("00000000-0000-4000-8000-000000000601"), Quantity: 2}}
+	const cartPath = "/api/checkout/cart"
+	cart := parseSavedQuote(t, newCartRequest(t, handler, http.MethodGet, cartPath, nil, account))
+	save := cartRequest{CartID: cart.Order.ID, ExpectedRevision: &cart.Order.CartRevision, Items: items}
+	var saved cartQuote
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodPut, cartPath, save, account), &saved)
+	phone := "+375290000001"
+	request := checkoutRequest{
+		CartID: saved.Order.ID, ExpectedRevision: &saved.Order.CartRevision, CheckoutKey: uuid.New(),
+		Items: items, ExpectedTotalCents: &saved.TotalCents,
+		Details: &checkoutDetails{Phone: &phone, FirstName: "Тест", SecondName: "Покупатель",
+			DeliveryMethod: "pickup", PaymentMethod: "cash", OfferConsent: true},
+	}
+	assertBundle := func(result order) {
+		t.Helper()
+		if result.TotalPrice != saved.Order.TotalPrice || len(result.Products) != 1 || result.Products[0].Quantity != 2 {
+			t.Fatalf("expected the same bundle price and quantity: %+v", result)
+		}
+		composition := result.Products[0].BundleItems
+		if len(result.Products[0].Product.BundleItems) != 0 || len(composition) != 2 || composition[0].Name != "Бета: сыворотка" || composition[0].IsGift ||
+			composition[1].Name != "Пробник" || composition[1].Quantity != 2 || !composition[1].IsGift {
+			t.Fatalf("expected the original bundle composition: %+v", composition)
+		}
+	}
+	var result order
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/checkout", request, account), &result)
+	assertBundle(result)
+	catalogPriceFixtureWrite(t, pool, `UPDATE product SET bundle_items = '[{"name":"Упаковка","quantity":1,"isGift":true}]'
+		WHERE id = '00000000-0000-4000-8000-000000000501'`)
+	var historical struct{ Data order }
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodGet, "/api/order/"+request.CartID.String(), nil, account), &historical)
+	assertBundle(historical.Data)
+	var retried order
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/checkout", request, account), &retried)
+	assertBundle(retried)
+}
+
 func guestCheckoutRequest(t *testing.T, handler http.Handler, body checkoutRequest, cookie *http.Cookie, csrf string) *httptest.ResponseRecorder {
 	t.Helper()
 	payload, err := json.Marshal(body)

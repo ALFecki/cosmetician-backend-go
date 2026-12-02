@@ -205,7 +205,12 @@ func saveCatalogVariant(db cartDatabase) http.HandlerFunc {
 		query, args := variantWriteStatement(id, input, create)
 		ctx := r.Context()
 		var result variant
-		err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadWrite}, func(tx pgx.Tx) error {
+		err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadWrite, IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+			if !create && input.ProductID != nil {
+				if err := checkBundleComponentMove(ctx, tx, id, *input.ProductID); err != nil {
+					return err
+				}
+			}
 			var savedID uuid.UUID
 			if err := tx.QueryRow(ctx, query, args...).Scan(&savedID); err != nil {
 				return err
