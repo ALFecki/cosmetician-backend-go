@@ -20,10 +20,12 @@ type bundleItem struct {
 }
 
 type adminBundle struct {
-	ProductID pgtype.UUID  `json:"productId"`
-	Title     string       `json:"title"`
-	Items     []bundleItem `json:"items"`
-	IsDeleted bool         `json:"-"`
+	ProductID  pgtype.UUID  `json:"productId"`
+	Title      string       `json:"title"`
+	Items      []bundleItem `json:"items"`
+	IsDeleted  bool         `json:"-"`
+	IsActive   *bool        `json:"isActive,omitempty"`
+	PriceCents *int64       `json:"priceCents,omitempty"`
 }
 
 type bundleComponent struct {
@@ -35,6 +37,8 @@ type bundleComponent struct {
 	IsDeleted     bool
 	IsPriceHidden bool
 	IsBundle      bool
+	CostCents     int64
+	Image         *string
 }
 
 type pricedBundleComponent struct {
@@ -42,10 +46,16 @@ type pricedBundleComponent struct {
 	FinalCents int64
 }
 
-const adminBundleColumns = "id, title, bundle_items, is_deleted IS TRUE"
+const adminBundleSelect = `SELECT p.id, p.title, p.bundle_items, p.is_deleted IS TRUE,
+	CASE WHEN p.product_type_id = '` + managedBundleTypeID + `' THEN p.is_deleted IS NOT TRUE END,
+	CASE WHEN p.product_type_id = '` + managedBundleTypeID + `' THEN (
+		SELECT v.price_cents FROM product_variant v WHERE v.product_id = p.id AND v.is_default
+		ORDER BY v.id LIMIT 1
+	) END FROM product p`
 
 const bundleComponentSelect = `SELECT v.id, v.product_id, p.title, v.volume, v.price_cents,
-    p.is_deleted IS TRUE OR v.is_deleted IS TRUE, p.is_price_hidden, p.bundle_items <> '[]'::jsonb
+    p.is_deleted IS TRUE OR v.is_deleted IS TRUE, p.is_price_hidden, p.bundle_items <> '[]'::jsonb,
+    v.cost_price_cents, p.image
     FROM product_variant v JOIN product p ON p.id = v.product_id WHERE v.id = ANY($1)`
 
 type invalidBundle string
@@ -60,8 +70,8 @@ func (auth *accountAuth) registerAdminBundles(mux *http.ServeMux) {
 }
 
 func (auth *accountAuth) listBundles(w http.ResponseWriter, r *http.Request) {
-	entries, err := queryStructs[adminBundle](r.Context(), auth.db, "SELECT "+adminBundleColumns+
-		" FROM product WHERE bundle_items <> '[]'::jsonb ORDER BY title, id")
+	entries, err := queryStructs[adminBundle](r.Context(), auth.db, adminBundleSelect+
+		" WHERE p.bundle_items <> '[]'::jsonb ORDER BY p.title, p.id")
 	if err != nil {
 		writeBundleError(w, err)
 		return
@@ -74,9 +84,7 @@ func (auth *accountAuth) getBundle(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var entry adminBundle
-	err := auth.db.QueryRow(r.Context(), "SELECT "+adminBundleColumns+" FROM product WHERE id = $1", id).
-		Scan(&entry.ProductID, &entry.Title, &entry.Items, &entry.IsDeleted)
+	entry, err := readAdminBundle(r.Context(), auth.db, id, false)
 	if err != nil {
 		writeBundleError(w, err)
 		return
@@ -84,48 +92,57 @@ func (auth *accountAuth) getBundle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, singleResponse{Status: "success", Data: entry})
 }
 
-func readBundleItems(w http.ResponseWriter, r *http.Request) ([]bundleItem, []pgtype.UUID, bool) {
-	var input struct {
-		Items []struct {
-			VariantID *string `json:"variantId"`
-			Name      string  `json:"name"`
-			Quantity  int     `json:"quantity"`
-			IsGift    *bool   `json:"isGift"`
-		} `json:"items"`
+func readAdminBundle(ctx context.Context, db database, id pgtype.UUID, lock bool) (adminBundle, error) {
+	query := adminBundleSelect + " WHERE p.id = $1"
+	if lock {
+		query += " FOR UPDATE OF p"
 	}
-	if !readAccountInput(w, r, &input) {
-		return nil, nil, false
+	rows, err := db.Query(ctx, query, id)
+	if err != nil {
+		return adminBundle{}, err
 	}
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[adminBundle])
+}
+
+type bundleInput struct {
+	Title      *string `json:"title"`
+	PriceCents *int64  `json:"priceCents"`
+	IsActive   *bool   `json:"isActive"`
+	Items      []struct {
+		VariantID *string `json:"variantId"`
+		Name      string  `json:"name"`
+		Quantity  int     `json:"quantity"`
+		IsGift    *bool   `json:"isGift"`
+	} `json:"items"`
+}
+
+func parseBundleItems(input bundleInput) ([]bundleItem, []pgtype.UUID, error) {
 	if input.Items == nil || len(input.Items) > 30 {
-		writeText(w, http.StatusBadRequest, "Укажите список из не более 30 позиций")
-		return nil, nil, false
+		return nil, nil, invalidBundle("Укажите список из не более 30 позиций")
 	}
 	items := make([]bundleItem, 0, len(input.Items))
 	ids := make([]pgtype.UUID, 0, len(input.Items))
 	for _, row := range input.Items {
 		if row.Quantity < 1 || row.Quantity > 99 || row.IsGift == nil {
-			writeText(w, http.StatusBadRequest, "Для каждой позиции укажите количество от 1 до 99 и является ли она подарком")
-			return nil, nil, false
+			return nil, nil, invalidBundle("Для каждой позиции укажите количество от 1 до 99 и является ли она подарком")
 		}
 		item := bundleItem{Quantity: row.Quantity, IsGift: *row.IsGift}
 		if row.VariantID == nil {
 			item.Name = strings.TrimSpace(row.Name)
 			if item.Name == "" || utf8.RuneCountInString(item.Name) > 160 || strings.ContainsRune(item.Name, 0) {
-				writeText(w, http.StatusBadRequest, "Введите название позиции до 160 символов")
-				return nil, nil, false
+				return nil, nil, invalidBundle("Введите название позиции до 160 символов")
 			}
 		} else {
 			id, err := parseID(*row.VariantID)
 			if err != nil || !id.Valid {
-				writeText(w, http.StatusBadRequest, "Выберите вариант товара из каталога")
-				return nil, nil, false
+				return nil, nil, invalidBundle("Выберите вариант товара из каталога")
 			}
 			ids = append(ids, id)
 			item.VariantID = id.String()
 		}
 		items = append(items, item)
 	}
-	return items, ids, true
+	return items, ids, nil
 }
 
 func (auth *accountAuth) saveBundle(w http.ResponseWriter, r *http.Request) {
@@ -133,21 +150,51 @@ func (auth *accountAuth) saveBundle(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, ids, ok := readBundleItems(w, r)
-	if !ok {
+	var input bundleInput
+	if !readAccountInput(w, r, &input) {
 		return
+	}
+	items, ids, err := parseBundleItems(input)
+	if err != nil {
+		writeBundleError(w, err)
+		return
+	}
+	hasDetails := input.Title != nil || input.PriceCents != nil || input.IsActive != nil
+	if hasDetails {
+		if err := validateBundleDetails(&input); err != nil {
+			writeBundleError(w, err)
+			return
+		}
 	}
 	ctx := r.Context()
 	var entry adminBundle
-	err := pgx.BeginTxFunc(ctx, auth.fullDB, pgx.TxOptions{AccessMode: pgx.ReadWrite, IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, auth.fullDB, pgx.TxOptions{AccessMode: pgx.ReadWrite, IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := lockBundleConfiguration(ctx, tx); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, "SELECT "+adminBundleColumns+" FROM product WHERE id = $1 FOR UPDATE", id).
-			Scan(&entry.ProductID, &entry.Title, &entry.Items, &entry.IsDeleted)
-		if err != nil {
+		// Checkout locks the offer variant before the product.
+		if _, err := tx.Exec(ctx, "SELECT id FROM product_variant WHERE id = $1 AND product_id = $2 FOR UPDATE", managedBundleVariantID(id), id); err != nil {
 			return err
 		}
+		current, err := readAdminBundle(ctx, tx, id, true)
+		create := errors.Is(err, pgx.ErrNoRows) && hasDetails
+		if err != nil && !create {
+			return err
+		}
+		if create || current.IsActive != nil {
+			if !hasDetails {
+				input.Title, input.PriceCents, input.IsActive = &current.Title, current.PriceCents, current.IsActive
+			}
+			if err := saveManagedBundle(ctx, tx, id, input, items, ids, current, create); err != nil {
+				return err
+			}
+			entry, err = readAdminBundle(ctx, tx, id, false)
+			return err
+		}
+		if hasDetails {
+			return invalidBundle("Эта карточка уже используется отдельным товаром. Создайте новый набор.")
+		}
+		entry = current
 		if len(items) > 0 {
 			if entry.IsDeleted && len(entry.Items) == 0 {
 				return invalidBundle("Нельзя создать набор из архивного товара")

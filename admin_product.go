@@ -67,6 +67,11 @@ func saveCatalogProduct(db cartDatabase) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if input.BrandID != nil && bundleDictionaryEntry("brand", input.BrandID.String()) ||
+			input.ProductTypeID != nil && bundleDictionaryEntry("product_type", input.ProductTypeID.String()) {
+			writeText(w, http.StatusBadRequest, "Создавайте наборы в разделе «Наборы»")
+			return
+		}
 		create := r.Method == http.MethodPost
 		var id pgtype.UUID
 		if create {
@@ -86,6 +91,11 @@ func saveCatalogProduct(db cartDatabase) http.HandlerFunc {
 		ctx := r.Context()
 		var result product
 		err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadWrite}, func(tx pgx.Tx) error {
+			if !create {
+				if err := checkCatalogBundleMutation(ctx, tx, &id, nil); err != nil {
+					return err
+				}
+			}
 			if err := saveProductFields(ctx, tx, id, input, create); err != nil {
 				return err
 			}
@@ -206,6 +216,9 @@ func saveCatalogVariant(db cartDatabase) http.HandlerFunc {
 		ctx := r.Context()
 		var result variant
 		err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadWrite, IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+			if err := checkCatalogBundleMutation(ctx, tx, input.ProductID, &id); err != nil {
+				return err
+			}
 			if !create && input.ProductID != nil {
 				if err := checkBundleComponentMove(ctx, tx, id, *input.ProductID); err != nil {
 					return err
@@ -256,6 +269,9 @@ func archiveCatalogVariant(db cartDatabase) http.HandlerFunc {
 		ctx := r.Context()
 		var entry variant
 		err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadWrite}, func(tx pgx.Tx) error {
+			if err := checkCatalogBundleMutation(ctx, tx, nil, &id); err != nil {
+				return err
+			}
 			var savedID uuid.UUID
 			if err := tx.QueryRow(ctx, "UPDATE product_variant SET is_deleted = true WHERE id = $1 RETURNING id", id).Scan(&savedID); err != nil {
 				return err
@@ -283,6 +299,15 @@ func deleteCatalogProductOrVariant(db cartDatabase, wholeProduct bool) http.Hand
 		}
 		ctx := r.Context()
 		err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadWrite}, func(tx pgx.Tx) error {
+			var productID, variantID *pgtype.UUID
+			if wholeProduct {
+				productID = &id
+			} else {
+				variantID = &id
+			}
+			if err := checkCatalogBundleMutation(ctx, tx, productID, variantID); err != nil {
+				return err
+			}
 			if wholeProduct {
 				var productID uuid.UUID
 				if err := tx.QueryRow(ctx, "SELECT id FROM product WHERE id = $1 FOR UPDATE", id).Scan(&productID); err != nil {

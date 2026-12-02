@@ -31,6 +31,7 @@ type product struct {
 	CreatedAt     apiTime        `json:"createdAt"`
 	UpdatedAt     apiTime        `json:"updatedAt"`
 
+	IsManagedBundle          bool         `json:"isManagedBundle,omitempty"`
 	BundleItems              []bundleItem `json:"bundleItems,omitempty"`
 	BundleSeparatePriceCents *int64       `json:"bundleSeparatePriceCents,omitempty"`
 }
@@ -70,7 +71,7 @@ const productSelect = `
     SELECT p.id, p.title, p.full_title, p.description, p.image, p.method_of_use, p.composition,
            p.brand_id, p.product_type_id, p.is_price_hidden, p.is_deleted, p.created_at, p.updated_at,
            b.id, b.title, COALESCE(b.description, ''), b.is_deleted, b.created_at, b.updated_at, b.image, b.manufacturer, b.importer,
-           t.id, t.title, t.description, t.created_at, t.updated_at, p.bundle_items
+           t.id, t.title, t.description, t.created_at, t.updated_at, p.bundle_items, p.product_type_id = '` + managedBundleTypeID + `'
     FROM product p
     JOIN brand b ON p.brand_id = b.id
     JOIN product_type t ON p.product_type_id = t.id
@@ -88,7 +89,7 @@ func scanProduct(row pgx.CollectableRow) (product, error) {
 	err := row.Scan(&entry.ID, &entry.Title, &entry.FullTitle, &entry.Description, &entry.Image, &entry.MethodOfUse,
 		&entry.Composition, &entry.BrandID, &entry.ProductTypeID, &entry.IsPriceHidden, &entry.IsDeleted, &entry.CreatedAt, &entry.UpdatedAt,
 		&b.ID, &b.Title, &b.Description, &b.IsDeleted, &b.CreatedAt, &b.UpdatedAt, &b.Image, &b.Manufacturer, &b.Importer,
-		&t.ID, &t.Title, &t.Description, &t.CreatedAt, &t.UpdatedAt, &entry.BundleItems)
+		&t.ID, &t.Title, &t.Description, &t.CreatedAt, &t.UpdatedAt, &entry.BundleItems, &entry.IsManagedBundle)
 	entry.Countries = []country{}
 	entry.Categories = []catalogEntry{}
 	entry.ProductScopes = []productTaxon{}

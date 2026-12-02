@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -99,6 +101,135 @@ func TestAdminProductBundle(t *testing.T) {
 	decodeCollection(t, bannerRawRequest(t, handler, http.MethodGet, adminBundlePath, "", moderator, "fixture-csrf"), &list)
 	if entry.Items == nil || len(entry.Items) != 0 || list == nil || len(list) != 0 {
 		t.Fatalf("cleared bundle = %+v, list = %+v", entry, list)
+	}
+}
+
+func TestAdminCreatesBundleDirectlyFromExistingVariants(t *testing.T) {
+	pool := testCartDatabase(t, "testdata/checkout_confirmation_schema.sql")
+	key := []byte("direct-bundle-test-only")
+	auth := &accountAuth{db: pool, fullDB: pool, cartDB: pool, key: key, promotionDB: pool, confirmation: &checkoutConfirmation{guestEnabled: true}}
+	handler := newHandler(pool, nil, auth, true)
+	moderator := profileCookie(t, key, testModeratorID, false, true, false)
+	customer := profileCookie(t, key, testAccountID, false, false, false)
+	const bundleID = "e80ace40-f56b-4038-9741-c10bc6592877"
+	path := adminBundlePath + "/" + bundleID
+	productPath := "/api/product/" + bundleID
+	payload := `{"title":"  Утренний набор  ","priceCents":3000,"isActive":true,"items":[` +
+		`{"variantId":"` + betaVariant + `","quantity":2,"isGift":false},{"name":"Пробник","quantity":1,"isGift":true}]}`
+	save := func(path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return bannerRawRequest(t, handler, http.MethodPut, path, body, moderator, "fixture-csrf")
+	}
+	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodPut, path, payload, customer, "fixture-csrf"), http.StatusUnauthorized)
+	assertCartStatus(t, save(adminBundlePath+"/"+betaProduct, payload), http.StatusBadRequest)
+	bad := strings.Replace(payload, "3000", "0", 1)
+	assertCartStatus(t, save(path, bad), http.StatusBadRequest)
+	bad = strings.Replace(payload, `"quantity":2,"isGift":false`, `"quantity":2,"isGift":true`, 1)
+	assertCartStatus(t, save(path, bad), http.StatusBadRequest)
+	bad = strings.Replace(payload, betaVariant, "00000000-0000-4000-8000-000000000999", 1)
+	assertCartStatus(t, save(path, bad), http.StatusBadRequest)
+	assertCartStatus(t, newCartRequest(t, handler, http.MethodGet, productPath, nil, nil), http.StatusNotFound)
+
+	var saved struct {
+		ProductID, Title string
+		PriceCents       int64
+		IsActive         bool
+		Items            []bundleTestItem
+	}
+	decodeCollection(t, save(path, payload), &saved)
+	if saved.ProductID != bundleID || saved.Title != "Утренний набор" || saved.PriceCents != 3000 || !saved.IsActive ||
+		len(saved.Items) != 2 || saved.Items[0].Name != "Бета" || saved.Items[0].Quantity != 2 || !saved.Items[1].IsGift {
+		t.Fatalf("direct bundle = %+v", saved)
+	}
+
+	var first, second product
+	decodeCollection(t, newCartRequest(t, handler, http.MethodGet, productPath, nil, nil), &first)
+	if !first.IsManagedBundle || len(first.Variants) != 1 || first.Variants[0].Price != 30 ||
+		first.Variants[0].CostPrice != 72.90 || len(first.BundleItems) != 2 {
+		t.Fatalf("expected one purchasable bundle offer with saved composition: %+v", first)
+	}
+	if first.BundleSeparatePriceCents == nil || *first.BundleSeparatePriceCents != 7548 {
+		t.Fatalf("separate prices must still be based on existing products: %v", first.BundleSeparatePriceCents)
+	}
+	for _, entry := range []struct{ path, id string }{
+		{"/api/brand?includeDeleted=true", managedBundleBrandID},
+		{"/api/product_type?includeDeleted=true", managedBundleTypeID},
+	} {
+		response := newCartRequest(t, handler, http.MethodGet, entry.path, nil, nil)
+		assertCartStatus(t, response, http.StatusOK)
+		if strings.Contains(response.Body.String(), entry.id) {
+			t.Fatalf("internal catalog entry leaked from %s", entry.path)
+		}
+	}
+	const cartPath = "/api/checkout/cart"
+	cart := parseSavedQuote(t, newCartRequest(t, handler, http.MethodGet, cartPath, nil, customer))
+	items := []cartItem{{VariantID: first.Variants[0].ID.Bytes, Quantity: 1}}
+	saveCart := cartRequest{CartID: cart.Order.ID, ExpectedRevision: &cart.Order.CartRevision, Items: items}
+	var quote cartQuote
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodPut, cartPath, saveCart, customer), &quote)
+	phone := "+375290000001"
+	checkout := checkoutRequest{
+		CartID: quote.Order.ID, ExpectedRevision: &quote.Order.CartRevision, CheckoutKey: uuid.New(),
+		Items: items, ExpectedTotalCents: &quote.TotalCents,
+		Details: &checkoutDetails{Phone: &phone, FirstName: "Тест", SecondName: "Покупатель",
+			DeliveryMethod: "pickup", PaymentMethod: "cash", OfferConsent: true},
+	}
+	var order order
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/checkout", checkout, customer), &order)
+	if len(order.Products) != 1 || order.Products[0].Variant.ID != first.Variants[0].ID ||
+		len(order.Products[0].BundleItems) != 2 || !order.Products[0].BundleItems[1].IsGift {
+		t.Fatalf("bundle was not saved as one order line with composition: %+v", order.Products)
+	}
+
+	decodeCollection(t, save(path, payload), &saved)
+	decodeCollection(t, newCartRequest(t, handler, http.MethodGet, productPath, nil, nil), &second)
+	if len(second.Variants) != 1 || second.Variants[0].ID != first.Variants[0].ID {
+		t.Fatalf("retry changed bundle offer: %+v", second.Variants)
+	}
+	edit := strings.Replace(strings.Replace(payload, "3000", "2800", 1), "Утренний набор", "Вечерний набор", 1)
+	decodeCollection(t, save(path, edit), &saved)
+	decodeCollection(t, newCartRequest(t, handler, http.MethodGet, productPath, nil, nil), &second)
+	if len(second.Variants) != 1 || second.Variants[0].ID != first.Variants[0].ID || second.Variants[0].Price != 28 ||
+		second.Title != "Вечерний набор" {
+		t.Fatalf("editing changed checkout identity or did not save new price: %+v", second)
+	}
+	assertCartStatus(t, save(path, `{"items":[]}`), http.StatusBadRequest)
+	variantPath := "/api/product_variant/" + first.Variants[0].ID.String()
+	for _, request := range []struct{ method, path, body string }{
+		{http.MethodPatch, productPath, `{"title":"В обход редактора"}`},
+		{http.MethodPatch, variantPath, `{"productId":"` + betaProduct + `"}`},
+		{http.MethodPatch, "/api/product_variant/" + betaVariant, `{"productId":"` + bundleID + `"}`},
+		{http.MethodPost, "/api/product_variant", `{"productId":"` + bundleID + `","volume":100,"price":10,"costPrice":5}`},
+		{http.MethodDelete, variantPath, ""},
+		{http.MethodDelete, productPath, ""},
+	} {
+		assertCartStatus(t, bannerRawRequest(t, handler, request.method, request.path, request.body, moderator, "fixture-csrf"), http.StatusConflict)
+	}
+	var component product
+	decodeCollection(t, newCartRequest(t, handler, http.MethodGet, "/api/product/"+betaProduct, nil, nil), &component)
+	if component.IsManagedBundle || component.Title != "Бета" || len(component.BundleItems) != 0 ||
+		len(component.Variants) != 1 || component.Variants[0].Price != 49.99 {
+		t.Fatalf("a component was altered while creating a bundle: %+v", component)
+	}
+
+	catalogPriceFixtureWrite(t, pool, "DELETE FROM product_variant WHERE id = '"+betaVariant+"'")
+	hide := strings.Replace(edit, `"isActive":true`, `"isActive":false`, 1)
+	decodeCollection(t, save(path, hide), &saved)
+	assertCartStatus(t, newCartRequest(t, handler, http.MethodGet, productPath, nil, nil), http.StatusNotFound)
+	decodeCollection(t, bannerRawRequest(t, handler, http.MethodGet, path, "", moderator, "fixture-csrf"), &saved)
+	if saved.IsActive || saved.PriceCents != 2800 || len(saved.Items) != 2 {
+		t.Fatalf("hidden bundle must remain editable: %+v", saved)
+	}
+	assertCartStatus(t, newCartRequest(t, handler, http.MethodGet, variantPath, nil, nil), http.StatusNotFound)
+	for _, listPath := range []string{
+		"/api/product?includeDeleted=true",
+		"/api/product_variant?includeDeleted=true&volume=0&price=28&productId=" + bundleID,
+	} {
+		response := newCartRequest(t, handler, http.MethodGet, listPath, nil, nil)
+		assertCartStatus(t, response, http.StatusOK)
+		if strings.Contains(response.Body.String(), bundleID) {
+			t.Fatalf("hidden bundle leaked from %s", listPath)
+		}
 	}
 }
 

@@ -69,20 +69,22 @@ type banner struct {
 }
 
 type catalogResource struct {
-	fromSQL  string
-	scan     func(pgx.Row) (any, error)
-	filters  []string
-	paginate bool
+	fromSQL    string
+	scan       func(pgx.Row) (any, error)
+	filters    []string
+	paginate   bool
+	excludedID string
 }
 
 var titleFilters = []string{"title", "description"}
 var taxonFilters = []string{"title", "description", "createdAt", "updatedAt"}
 
 var brands = catalogResource{
-	fromSQL:  "SELECT id, title, COALESCE(description, ''), is_deleted, created_at, updated_at, image, manufacturer, importer FROM brand",
-	scan:     scanBrand,
-	filters:  titleFilters,
-	paginate: true,
+	fromSQL:    "SELECT id, title, COALESCE(description, ''), is_deleted, created_at, updated_at, image, manufacturer, importer FROM brand",
+	scan:       scanBrand,
+	filters:    titleFilters,
+	paginate:   true,
+	excludedID: managedBundleBrandID,
 }
 
 var categories = catalogResource{
@@ -108,9 +110,10 @@ var productScopes = catalogResource{
 }
 
 var productTypes = catalogResource{
-	fromSQL: taxonSelect + "product_type",
-	scan:    scanProductTaxon,
-	filters: taxonFilters,
+	fromSQL:    taxonSelect + "product_type",
+	scan:       scanProductTaxon,
+	filters:    taxonFilters,
+	excludedID: managedBundleTypeID,
 }
 
 func scanBrand(row pgx.Row) (any, error) {
@@ -144,6 +147,10 @@ func catalogListSQL(resource catalogResource, values url.Values, includeDeleted 
 		query += " AND (is_deleted IS NULL OR is_deleted = false)"
 	}
 	var args []any
+	if resource.excludedID != "" {
+		args = append(args, resource.excludedID)
+		query += " AND id <> $1"
+	}
 	for _, key := range resource.filters {
 		if !values.Has(key) {
 			continue

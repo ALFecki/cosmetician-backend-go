@@ -131,6 +131,7 @@ func calculateCatalogPrices(ctx context.Context, db database, input catalogPrice
 	query := `SELECT v.id, p.id, p.title, v.volume, v.price_cents, v.updated_at
 		FROM product_variant v JOIN product p ON p.id = v.product_id
 		WHERE v.is_deleted IS NOT TRUE AND p.is_deleted IS NOT TRUE
+		AND p.product_type_id <> '` + managedBundleTypeID + `'
 		  AND (p.brand_id = $1 OR p.id = ANY($2))
 		ORDER BY v.id`
 	if lock {
