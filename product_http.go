@@ -64,8 +64,8 @@ func productListHandler(db database) http.HandlerFunc {
 		if promotionPricingEnabled(ctx) {
 			applyProductPromotionPrices(result.Data)
 		}
-		if err := loadBundleComparisonPrices(ctx, db, result.Data); err != nil {
-			databaseFailure(w, "load product bundle comparison prices", err)
+		if err := loadBundleDetails(ctx, db, result.Data); err != nil {
+			databaseFailure(w, "load product bundle details", err)
 			return
 		}
 		writeJSON(w, result)
@@ -237,8 +237,8 @@ func productDetailHandler(db database) http.HandlerFunc {
 		if promotionPricingEnabled(ctx) {
 			applyProductPromotionPrices(entries)
 		}
-		if err := loadBundleComparisonPrices(ctx, db, entries); err != nil {
-			databaseFailure(w, "load product bundle comparison price", err)
+		if err := loadBundleDetails(ctx, db, entries); err != nil {
+			databaseFailure(w, "load product bundle details", err)
 			return
 		}
 		writeJSON(w, singleResponse{Status: "success", Data: entries[0]})

@@ -66,9 +66,15 @@ func saveManagedBundle(ctx context.Context, tx pgx.Tx, id pgtype.UUID, input bun
 	if input.PriceCents == nil {
 		return invalidBundle("Укажите цену набора")
 	}
-	if !create && !*input.IsActive && *input.Title == previous.Title && previous.PriceCents != nil &&
-		*input.PriceCents == *previous.PriceCents && slices.EqualFunc(items, previous.Items, sameBundleItemInput) {
-		_, err := tx.Exec(ctx, "UPDATE product SET is_deleted = true, updated_at = now() WHERE id = $1 AND is_deleted IS NOT TRUE", id)
+	photoChanged := input.Image != nil && (previous.Image == nil || *input.Image != *previous.Image)
+	priceVisibilityChanged := input.IsPriceHidden != nil && *input.IsPriceHidden != previous.IsPriceHidden
+	if !create && (!*input.IsActive || !previous.IsDeleted && (photoChanged || priceVisibilityChanged)) &&
+		*input.Title == previous.Title && previous.PriceCents != nil && *input.PriceCents == *previous.PriceCents &&
+		slices.EqualFunc(items, previous.Items, sameBundleItemInput) {
+		_, err := tx.Exec(ctx, `UPDATE product SET is_deleted = NOT $2, image = COALESCE($3, image),
+			is_price_hidden = COALESCE($4, is_price_hidden), updated_at = now() WHERE id = $1
+			AND (is_deleted, image, is_price_hidden) IS DISTINCT FROM
+				(NOT $2, COALESCE($3, image), COALESCE($4, is_price_hidden))`, id, input.IsActive, input.Image, input.IsPriceHidden)
 		return err
 	}
 	components, err := queryStructs[bundleComponent](ctx, tx, bundleComponentSelect, ids)
@@ -83,7 +89,10 @@ func saveManagedBundle(ctx context.Context, tx pgx.Tx, id pgtype.UUID, input bun
 	for _, component := range components {
 		byID[component.ID.String()] = component
 	}
-	var image *string
+	image := input.Image
+	if image == nil {
+		image = previous.Image
+	}
 	var costCents int64
 	var productIDs []pgtype.UUID
 	for _, item := range items {
@@ -118,13 +127,15 @@ func saveManagedBundle(ctx context.Context, tx pgx.Tx, id pgtype.UUID, input bun
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO product (id, title, full_title, description, image, brand_id,
 			product_type_id, is_price_hidden, is_deleted, bundle_items, created_at)
-			VALUES ($1, $2, $2, '', $3, $4, $5, false, NOT $6, $7, now())`,
-			id, input.Title, image, managedBundleBrandID, managedBundleTypeID, input.IsActive, items)
+			VALUES ($1, $2, $2, '', $3, $4, $5, COALESCE($6, false), NOT $7, $8, now())`,
+			id, input.Title, image, managedBundleBrandID, managedBundleTypeID, input.IsPriceHidden, input.IsActive, items)
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE product SET title = $2, full_title = $2,
-			is_deleted = NOT $3, bundle_items = $4, image = $5, updated_at = now() WHERE id = $1
-			AND (title, is_deleted, bundle_items, image) IS DISTINCT FROM ($2, NOT $3, $4, $5)`,
-			id, input.Title, input.IsActive, items, image)
+			is_deleted = NOT $3, bundle_items = $4, image = $5,
+			is_price_hidden = COALESCE($6, is_price_hidden), updated_at = now() WHERE id = $1
+			AND (title, is_deleted, bundle_items, image, is_price_hidden) IS DISTINCT FROM
+				($2, NOT $3, $4, $5, COALESCE($6, is_price_hidden))`,
+			id, input.Title, input.IsActive, items, image, input.IsPriceHidden)
 	}
 	if err != nil {
 		return err
