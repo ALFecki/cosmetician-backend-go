@@ -34,6 +34,7 @@ var orderFilterFields = []struct {
 }
 
 func (auth *accountAuth) registerOrderReads(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/admin/orders/search", auth.requireCommerceAdmin(auth.listAdminOrders))
 	mux.HandleFunc("GET /api/order", auth.orderList(false))
 	mux.HandleFunc("GET /api/order/{id}", auth.orderDetail(false))
 	mux.HandleFunc("GET /api/order_minimal", auth.orderList(true))
