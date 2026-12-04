@@ -126,6 +126,12 @@ func (auth *accountAuth) placeOrder(ctx context.Context, httpRequest *http.Reque
 		return previous.ID, tx.Commit(ctx)
 	}
 
+	if request.Details.DeliveryMethod == "standart" {
+		if err := validateCourierLocality(request.Details.Address.City); err != nil {
+			return uuid.Nil, err
+		}
+	}
+
 	cart, err := checkoutDraft(ctx, tx, person, guest, request)
 	if err != nil {
 		return uuid.Nil, err

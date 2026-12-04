@@ -49,6 +49,7 @@ func newHandler(db database, images *imageStore, accounts *accountAuth, checkout
 	registerCatalog(mux, db, "/api/product_scope", productScopes)
 	registerCatalog(mux, db, "/api/product_type", productTypes)
 	registerProductRoutes(mux, db)
+	mux.HandleFunc("GET /api/checkout/courier-localities", serveCourierLocalities)
 	mux.HandleFunc("POST /api/checkout/cart/quote", cartQuoteHandler(db, checkoutEnabled))
 	if accounts != nil {
 		mux.HandleFunc("POST /api/login", accounts.login)
