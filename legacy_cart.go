@@ -289,7 +289,7 @@ func (auth *accountAuth) confirmLegacyCart(ctx context.Context, tx pgx.Tx, perso
 	if _, err := tx.Exec(ctx, `UPDATE "order" SET status = 'Checked', order_id = $1, payment_status = $2,
 		total_price = $3, discount_amount = $4, promo_code_id = $5, delivery_cost = $6, delivery_method = $7,
 		is_courier_delivery = $8, payment_method = CASE WHEN $9 THEN 'online' ELSE payment_method END,
-		cart_revision = cart_revision + 1, updated_at = now() WHERE id = $10`,
+		cart_revision = cart_revision + 1, created_at = now(), updated_at = now() WHERE id = $10`,
 		number, paymentStatus, quote.Order.TotalPrice, quote.Order.DiscountAmount, quote.Order.PromoCodeID,
 		quote.Order.DeliveryCost, method, courier, paid, cart.ID); err != nil {
 		return order{}, err

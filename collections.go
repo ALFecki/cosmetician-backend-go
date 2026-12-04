@@ -61,14 +61,15 @@ func publicCollection(db database) http.HandlerFunc {
 		}
 		ctx := r.Context()
 		var result struct {
-			Slug        string    `json:"slug"`
-			Title       string    `json:"title"`
-			Description string    `json:"description"`
-			Products    []product `json:"products"`
+			ID          pgtype.UUID `json:"id"`
+			Slug        string      `json:"slug"`
+			Title       string      `json:"title"`
+			Description string      `json:"description"`
+			Products    []product   `json:"products"`
 		}
 		var ids []pgtype.UUID
-		err := db.QueryRow(ctx, `SELECT slug, title, description, product_ids FROM product_collection
-			WHERE slug = $1 AND is_published`, slug).Scan(&result.Slug, &result.Title, &result.Description, &ids)
+		err := db.QueryRow(ctx, `SELECT id, slug, title, description, product_ids FROM product_collection
+			WHERE slug = $1 AND is_published`, slug).Scan(&result.ID, &result.Slug, &result.Title, &result.Description, &ids)
 		if err != nil {
 			writeCollectionError(w, err)
 			return

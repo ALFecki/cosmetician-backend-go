@@ -31,3 +31,7 @@ SELECT EXISTS (
 \if :bundle_snapshot_grants
 GRANT UPDATE (bundle_items) ON public.order_product TO :"go_role";
 \endif
+SELECT to_regclass('public.analytics_event') IS NOT NULL AS analytics_grants \gset
+\if :analytics_grants
+GRANT SELECT, INSERT, DELETE ON public.analytics_event TO :"go_role";
+\endif

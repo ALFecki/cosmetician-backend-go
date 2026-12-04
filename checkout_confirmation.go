@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type guestCheckoutLimiter interface {
@@ -140,7 +141,11 @@ func (auth *accountAuth) placeOrder(ctx context.Context, httpRequest *http.Reque
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if err := persistCheckout(ctx, tx, cart, result, request, person, phone, verified, address, fingerprint); err != nil {
+	var analyticsVisitID *uuid.UUID
+	if visit, err := uuid.Parse(httpRequest.Header.Get("X-Analytics-Visit")); err == nil && visit != uuid.Nil {
+		analyticsVisitID = &visit
+	}
+	if err := persistCheckout(ctx, tx, cart, result, request, person, phone, verified, address, fingerprint, analyticsVisitID); err != nil {
 		var dbError *pgconn.PgError
 		if errors.As(err, &dbError) && dbError.Code == "23505" && dbError.ConstraintName == "order_checkout_key_key" {
 			return uuid.Nil, errCheckoutKeyConflict
@@ -283,7 +288,7 @@ func priceCheckoutItems(ctx context.Context, tx pgx.Tx, items []cartItem, promoC
 }
 
 func persistCheckout(ctx context.Context, tx pgx.Tx, cart savedCart, quote cartQuote, request checkoutRequest,
-	person uuid.UUID, phone string, verified bool, address *string, fingerprint string) error {
+	person uuid.UUID, phone string, verified bool, address *string, fingerprint string, analyticsVisitID *uuid.UUID) error {
 	details, err := json.Marshal(request.Details)
 	if err != nil {
 		return err
@@ -316,11 +321,11 @@ func persistCheckout(ctx context.Context, tx pgx.Tx, cart savedCart, quote cartQ
 			delivery_cost = $4, discount_amount = $5, promo_code_id = $6, delivery_method = $7,
 			delivery_address = $8, delivery_post_address = $9, is_courier_delivery = $10,
 			payment_method = $11, comment = $12, contact_snapshot = $13, checkout_key = $14,
-			checkout_request_hash = $15, cart_revision = $16, created_at = now(), updated_at = now()
-		WHERE id = $17`, orderNumber, paymentStatus, quote.Order.TotalPrice, quote.Order.DeliveryCost,
+			checkout_request_hash = $15, cart_revision = $16, analytics_visit_id = $17, created_at = now(), updated_at = now()
+		WHERE id = $18`, orderNumber, paymentStatus, quote.Order.TotalPrice, quote.Order.DeliveryCost,
 		quote.Order.DiscountAmount, quote.Order.PromoCodeID, request.Details.DeliveryMethod, address,
 		request.Details.DeliveryPostAddress, request.Details.IsCourierDelivery, request.Details.PaymentMethod,
-		request.Details.Comment, snapshot, request.CheckoutKey, fingerprint, cart.Revision+1, cart.ID); err != nil {
+		request.Details.Comment, snapshot, request.CheckoutKey, fingerprint, cart.Revision+1, analyticsVisitID, cart.ID); err != nil {
 		return err
 	}
 	return consumeCheckoutPromo(ctx, tx, cart.ID, person, quote)
@@ -353,9 +358,16 @@ func saveConfirmedItems(ctx context.Context, tx pgx.Tx, id uuid.UUID, products [
 		if bundleItems == nil {
 			bundleItems = []bundleItem{}
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO order_product (order_id, variant_id, quantity, unit_price, unit_cost_price, bundle_items)
-			VALUES ($1, $2, $3, $4, $5, $6)`,
-			id, line.Variant.ID, line.Quantity, float32(line.Variant.Price), float32(line.Variant.CostPrice), bundleItems)
+		var promotionID *pgtype.UUID
+		var promotionDiscount *int64
+		if price := line.Variant.PromotionPrice; price != nil && price.PromotionID != nil {
+			promotionID = price.PromotionID
+			promotionDiscount = new(price.SavingCents * int64(line.Quantity))
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO order_product (order_id, variant_id, quantity, unit_price, unit_cost_price,
+			bundle_items, analytics_promotion_id, analytics_promotion_discount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			id, line.Variant.ID, line.Quantity, float32(line.Variant.Price), float32(line.Variant.CostPrice),
+			bundleItems, promotionID, promotionDiscount)
 		if err != nil {
 			return err
 		}

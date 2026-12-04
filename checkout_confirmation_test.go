@@ -74,10 +74,11 @@ func TestCheckoutConfirmation(t *testing.T) {
 	assertCartStatus(t, newCartRequest(t, handler, http.MethodPost, accountPath, staleCart, account), http.StatusConflict)
 	assertCartStatus(t, newCartRequest(t, handler, http.MethodPost, accountPath, request, nil), http.StatusUnauthorized)
 
+	accountVisit := uuid.NewString()
 	var outstanding sync.WaitGroup
 	for range 10 {
 		outstanding.Go(func() {
-			response := newCartRequest(t, handler, http.MethodPost, accountPath, request, account)
+			response := newCartRequest(t, handler, http.MethodPost, accountPath, request, account, accountVisit)
 			if response.Code != http.StatusOK {
 				t.Errorf("checkout status = %d, want 200: %s", response.Code, response.Body)
 				return
@@ -95,13 +96,23 @@ func TestCheckoutConfirmation(t *testing.T) {
 		})
 	}
 	outstanding.Wait()
-	var used, logged int
+	assertCartStatus(t, newCartRequest(t, handler, http.MethodPost, accountPath, request, account, uuid.NewString()), http.StatusOK)
+	var storedVisit *string
+	var used, logged, events int
 	if err := pool.QueryRow(t.Context(), `
-		SELECT used_count, (SELECT count(*) FROM promo_code_usage) FROM promo_code WHERE code = $1`, promo).Scan(&used, &logged); err != nil {
+		SELECT used_count, (SELECT count(*) FROM promo_code_usage),
+			(SELECT analytics_visit_id::text FROM "order" WHERE id = $2), (SELECT count(*) FROM analytics_event)
+		FROM promo_code WHERE code = $1`, promo, request.CartID).Scan(&used, &logged, &storedVisit, &events); err != nil {
 		t.Fatal(err)
+	}
+	if storedVisit == nil || *storedVisit != accountVisit {
+		t.Fatal("phone checkout did not preserve the initial visit on retry")
 	}
 	if used != 1 || logged != 1 {
 		t.Fatalf("repeated checkout consumed promo %d times, logged %d", used, logged)
+	}
+	if events != 0 {
+		t.Fatalf("checkout created %d analytics events", events)
 	}
 	assertCartStatus(t, newCartRequest(t, handler, http.MethodPost, accountPath, request, admin), http.StatusConflict)
 	otherDetails := *request.Details
@@ -130,9 +141,10 @@ func TestCheckoutConfirmation(t *testing.T) {
 		Details: &guestDetails, ExpectedTotalCents: &guestPrice.TotalCents,
 	}
 	guestID := uuid.Nil
-	for range 2 {
+	guestVisit := uuid.NewString()
+	for _, visit := range []string{guestVisit, uuid.NewString()} {
 		var original order
-		readOrderHistory(t, guestCheckoutRequest(t, handler, guestRequest, guest, guestCSRF), &original)
+		readOrderHistory(t, guestCheckoutRequest(t, handler, guestRequest, guest, guestCSRF, visit), &original)
 		if original.ID == uuid.Nil || original.PersonID.String() != firstGuestID ||
 			original.PaymentStatus != "Processing" || original.PaymentID != nil || original.PaymentFormURL != nil {
 			t.Fatal("guest checkout returned the wrong owner or payment state")
@@ -141,6 +153,12 @@ func TestCheckoutConfirmation(t *testing.T) {
 			t.Fatal("guest retry created another order")
 		}
 		guestID = original.ID
+	}
+	if err := pool.QueryRow(t.Context(), `SELECT analytics_visit_id::text FROM "order" WHERE id = $1`, guestID).Scan(&storedVisit); err != nil {
+		t.Fatal(err)
+	}
+	if storedVisit == nil || *storedVisit != guestVisit {
+		t.Fatal("guest checkout did not preserve the initial visit on retry")
 	}
 	if limit.calls.Load() != 1 {
 		t.Fatalf("guest retries reserved %d quota entries, want one", limit.calls.Load())
@@ -208,13 +226,13 @@ func TestCheckoutRejectsTotalsThatLoseCentsWhenStored(t *testing.T) {
 }
 
 func TestCheckoutKeepsBundleCompositionAfterCatalogChanges(t *testing.T) {
-	pool := testCartDatabase(t, "testdata/checkout_confirmation_schema.sql")
+	pool := testCartDatabase(t, "testdata/checkout_confirmation_schema.sql", "migrations/0002_promotion_draft.sql")
 	catalogPriceFixtureWrite(t, pool, `UPDATE product SET bundle_items = '[
 		{"variantId":"00000000-0000-4000-8000-000000000604","name":"Бета: сыворотка","volume":50,"quantity":1,"isGift":false},
 		{"name":"Пробник","quantity":2,"isGift":true}]'
 		WHERE id = '00000000-0000-4000-8000-000000000501'`)
 	key := []byte("test-only")
-	auth := &accountAuth{db: pool, cartDB: pool, key: key, confirmation: &checkoutConfirmation{guestEnabled: true}}
+	auth := &accountAuth{db: pool, cartDB: pool, promotionDB: pool, key: key, confirmation: &checkoutConfirmation{guestEnabled: true}}
 	handler := newHandler(pool, nil, auth, true)
 	account := profileCookie(t, key, testAccountID, false, false, false)
 	items := []cartItem{{VariantID: uuid.MustParse("00000000-0000-4000-8000-000000000601"), Quantity: 2}}
@@ -242,19 +260,34 @@ func TestCheckoutKeepsBundleCompositionAfterCatalogChanges(t *testing.T) {
 		}
 	}
 	var result order
-	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/checkout", request, account), &result)
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/checkout", request, account, "invalid"), &result)
 	assertBundle(result)
 	catalogPriceFixtureWrite(t, pool, `UPDATE product SET bundle_items = '[{"name":"Упаковка","quantity":1,"isGift":true}]'
-		WHERE id = '00000000-0000-4000-8000-000000000501'`)
+		WHERE id = '00000000-0000-4000-8000-000000000501';
+		UPDATE promotion SET is_active = false`)
 	var historical struct{ Data order }
 	readOrderHistory(t, newCartRequest(t, handler, http.MethodGet, "/api/order/"+request.CartID.String(), nil, account), &historical)
 	assertBundle(historical.Data)
 	var retried order
-	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/checkout", request, account), &retried)
+	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/checkout", request, account, uuid.NewString()), &retried)
 	assertBundle(retried)
+	var visit *string
+	var discount *int64
+	var promotion *string
+	if err := pool.QueryRow(t.Context(), `SELECT o.analytics_visit_id::text, op.analytics_promotion_id::text,
+		op.analytics_promotion_discount_cents FROM "order" o JOIN order_product op ON op.order_id = o.id WHERE o.id = $1`,
+		result.ID).Scan(&visit, &promotion, &discount); err != nil {
+		t.Fatal(err)
+	}
+	if visit != nil {
+		t.Fatal("invalid visit ID was recorded or retry attached a later visit")
+	}
+	if promotion == nil || *promotion != "00000000-0000-4000-8000-000000000701" || discount == nil || *discount != 3696 {
+		t.Fatal("the winning automatic promotion and the whole-line discount were not preserved")
+	}
 }
 
-func guestCheckoutRequest(t *testing.T, handler http.Handler, body checkoutRequest, cookie *http.Cookie, csrf string) *httptest.ResponseRecorder {
+func guestCheckoutRequest(t *testing.T, handler http.Handler, body checkoutRequest, cookie *http.Cookie, csrf string, visit ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -265,6 +298,9 @@ func guestCheckoutRequest(t *testing.T, handler http.Handler, body checkoutReque
 	req.Header.Set("Origin", guestOrigin)
 	req.Header.Set("X-Guest-CSRF", csrf)
 	req.Header.Set("Content-Type", "application/json")
+	if len(visit) > 0 {
+		req.Header.Set("X-Analytics-Visit", visit[0])
+	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
 	return response

@@ -8,7 +8,7 @@ import (
 
 var corsOrigins = []string{"http://localhost:4200", "https://localhost:4200", "https://skviderm.by"}
 var corsMethods = []string{"GET", "POST", "PATCH", "DELETE", "PUT", "OPTIONS"}
-var corsHeaders = []string{"content-type", "authorization", "accept", "x-csrf-token", "x-phone-csrf", "x-guest-csrf"}
+var corsHeaders = []string{"content-type", "authorization", "accept", "x-csrf-token", "x-phone-csrf", "x-guest-csrf", "x-analytics-visit"}
 
 func storefrontCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
