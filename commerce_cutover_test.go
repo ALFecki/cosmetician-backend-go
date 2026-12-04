@@ -105,6 +105,9 @@ func TestCutoverLegacyCheckoutPersistsPriceAndStats(t *testing.T) {
 	readOrderHistory(t, newCartRequest(t, handler, http.MethodPost, "/api/order/attach_product/"+variantID, nil, buyer), &draft)
 	path := "/api/order/" + draft.ID.String()
 	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodPatch, path,
+		`{"deliveryMethod":"standart","deliveryAddress":"Витебск, Тестовая, 4","paymentMethod":"cash","deliveryCost":0}`, buyer, "fixture-csrf"), http.StatusOK)
+	assertCartStatus(t, newCartRequest(t, handler, http.MethodGet, "/api/order/person/checkout", nil, buyer), http.StatusBadRequest)
+	assertCartStatus(t, bannerRawRequest(t, handler, http.MethodPatch, path,
 		`{"deliveryMethod":"standart","deliveryAddress":"Минск, улица, дом","paymentMethod":"cash","deliveryCost":0}`, buyer, "fixture-csrf"), http.StatusOK)
 	var order order
 	readOrderHistory(t, newCartRequest(t, handler, http.MethodGet, "/api/order/person/checkout", nil, buyer), &order)

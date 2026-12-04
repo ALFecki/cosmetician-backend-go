@@ -262,9 +262,16 @@ func (auth *accountAuth) confirmLegacyCart(ctx context.Context, tx pgx.Tx, perso
 	}
 	method := "pickup"
 	courier := false
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(delivery_method, 'pickup'), COALESCE(is_courier_delivery, false)
-		FROM "order" WHERE id = $1`, cart.ID).Scan(&method, &courier); err != nil {
+	var address string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(delivery_method, 'pickup'), COALESCE(is_courier_delivery, false), COALESCE(delivery_address, '')
+		FROM "order" WHERE id = $1`, cart.ID).Scan(&method, &courier, &address); err != nil {
 		return order{}, err
+	}
+	if method == "standart" {
+		city, _, _ := strings.Cut(address, ",")
+		if err := validateCourierLocality(city); err != nil {
+			return order{}, err
+		}
 	}
 	quote, err := priceCheckoutItems(ctx, tx, items, cart.PromoCode, method, courier)
 	if err != nil {

@@ -58,6 +58,12 @@ func TestCheckoutConfirmation(t *testing.T) {
 			DeliveryMethod: "pickup", PaymentMethod: "cash", OfferConsent: true},
 	}
 	accountPath := "/api/checkout"
+	outsideZone := request
+	outsideDetails := *request.Details
+	outsideDetails.DeliveryMethod = "standart"
+	outsideDetails.Address = &deliveryAddress{City: "Витебск", Street: "Тестовая", House: "4"}
+	outsideZone.Details = &outsideDetails
+	assertCartStatus(t, newCartRequest(t, handler, http.MethodPost, accountPath, outsideZone, account), http.StatusBadRequest)
 	subtotal := saved.TotalCents + 1
 	changedPrice := request
 	changedPrice.ExpectedTotalCents = &subtotal
@@ -109,7 +115,12 @@ func TestCheckoutConfirmation(t *testing.T) {
 	guestDetails := *request.Details
 	guestDetails.Phone = &guestPhone
 	guestDetails.PaymentMethod = "online"
-	guestPrice, err := quoteCart(t.Context(), pool, quoteRequest{Items: items, IsCourierDelivery: new(bool)})
+	guestDetails.DeliveryMethod = "post"
+	guestDetails.IsCourierDelivery = true
+	guestDetails.PostPlacementID = new(int32(24))
+	guestDetails.DeliveryPostAddress = new("Отделение №24 - Витебск, Тестовая, 10")
+	guestDetails.Address = outsideDetails.Address
+	guestPrice, err := quoteCart(t.Context(), pool, quoteRequest{Items: items, DeliveryMethod: &guestDetails.DeliveryMethod, IsCourierDelivery: &guestDetails.IsCourierDelivery})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,41 @@
+package main
+
+const courierDistrict = " (Минский район)"
+
+// Localities selected using the Minsk ring road from OpenStreetMap (relation 176497,
+// ODbL 1.0) and locality centers from GeoNames (CC BY 4.0).
+var courierLocalities = []string{
+	"Минск",
+	"Банцеровщина" + courierDistrict,
+	"Богатырёво" + courierDistrict,
+	"Большевик" + courierDistrict,
+	"Большое Стиклево" + courierDistrict,
+	"Большой Тростенец" + courierDistrict,
+	"Валерьяново" + courierDistrict,
+	"Дегтярёвка" + courierDistrict,
+	"Дроздово" + courierDistrict,
+	"Дубовляны" + courierDistrict,
+	"Ельница" + courierDistrict,
+	"Ждановичи" + courierDistrict,
+	"Зацень" + courierDistrict,
+	"Качино" + courierDistrict,
+	"Колядичи" + courierDistrict,
+	"Копиевичи" + courierDistrict,
+	"Копище" + courierDistrict,
+	"Королищевичи" + courierDistrict,
+	"Новые Скориничи" + courierDistrict,
+	"Озерцо" + courierDistrict,
+	"Пашковичи" + courierDistrict,
+	"Прилукская Слобода" + courierDistrict,
+	"Ратомка" + courierDistrict,
+	"Сеница" + courierDistrict,
+	"Скориничи" + courierDistrict,
+	"Сухорукие" + courierDistrict,
+	"Таборы" + courierDistrict,
+	"Тарасово" + courierDistrict,
+	"Урожайная" + courierDistrict,
+	"Цнянка" + courierDistrict,
+	"Щёмыслица" + courierDistrict,
+	"Щитомиричи" + courierDistrict,
+	"Юбилейный" + courierDistrict,
+}
