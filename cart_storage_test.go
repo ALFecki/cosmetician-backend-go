@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func newCartRequest(t *testing.T, handler http.Handler, method, path string, body any, cookie *http.Cookie) *httptest.ResponseRecorder {
+func newCartRequest(t *testing.T, handler http.Handler, method, path string, body any, cookie *http.Cookie, visit ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -26,6 +26,9 @@ func newCartRequest(t *testing.T, handler http.Handler, method, path string, bod
 	}
 	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
+	if len(visit) > 0 {
+		req.Header.Set("X-Analytics-Visit", visit[0])
+	}
 	if cookie != nil {
 		req.AddCookie(cookie)
 		req.Header.Set("X-CSRF-Token", "fixture-csrf")
@@ -259,6 +262,7 @@ func testCartDatabase(t *testing.T, additionalFixtures ...string) *pgxpool.Pool 
 	fixtures = append(fixtures, additionalFixtures...)
 	fixtures = append(fixtures, "migrations/0003_catalog_price_cents.sql")
 	fixtures = append(fixtures, "migrations/0008_product_bundles.sql")
+	fixtures = append(fixtures, "migrations/0009_site_analytics.sql")
 	for _, path := range fixtures {
 		raw, err := os.ReadFile(path)
 		if err != nil {

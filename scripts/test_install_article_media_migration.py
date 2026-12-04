@@ -10,6 +10,7 @@ import install_article_media_migration
 import install_banner_typography_migration
 import install_product_bundles_migration
 import install_product_collections_migration
+import install_site_analytics_migration
 
 
 class ArticleMediaInstallerTests(unittest.TestCase):
@@ -91,6 +92,10 @@ class BannerTypographyInstallerTests(ArticleMediaInstallerTests):
 
 class ProductBundlesInstallerTests(ArticleMediaInstallerTests):
     installer = install_product_bundles_migration
+
+
+class SiteAnalyticsInstallerTests(ArticleMediaInstallerTests):
+    installer = install_site_analytics_migration
 
 
 if __name__ == "__main__":

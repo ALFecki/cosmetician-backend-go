@@ -35,10 +35,10 @@ func TestAdminOrderListUsesCheckoutContactsAndPages(t *testing.T) {
 	defer tx.Rollback(t.Context())
 	_, err = tx.Exec(t.Context(), `INSERT INTO "order" (id, person_id, status, order_id, total_price, is_deleted, created_at, contact_snapshot)
 		VALUES
-		('10000000-0000-4000-8000-000000000001', $1, 'Checked', '101', 81, false, '2026-11-18 07:00Z', NULL),
-		('10000000-0000-4000-8000-000000000002', $1, 'InDelivery', '102', 124, false, '2026-11-19 07:00Z',
+		('10000000-0000-4000-8000-000000000001', $1, 'Checked', '101', 81, false, '2026-11-18 20:59:59Z', NULL),
+		('10000000-0000-4000-8000-000000000002', $1, 'InDelivery', '102', 124, false, '2026-11-18 21:00Z',
 		 '{"firstName":"Анна","secondName":"Примерова","phone":"+375291234567","email":null}'),
-		('10000000-0000-4000-8000-000000000003', $1, 'Checked', '103', 19, false, '2026-11-19 07:00Z', NULL),
+		('10000000-0000-4000-8000-000000000003', $1, 'Checked', '103', 19, false, '2026-11-18 21:00Z', NULL),
 		('10000000-0000-4000-8000-000000000004', $1, 'NotChecked', '104', 15, false, '2026-11-20 07:00Z', NULL),
 		('10000000-0000-4000-8000-000000000005', $1, 'Checked', '105', 15, true, '2026-11-20 07:00Z', NULL)`, testAccountID)
 	if err != nil {
@@ -60,6 +60,9 @@ func TestAdminOrderListUsesCheckoutContactsAndPages(t *testing.T) {
 		{"empty page keeps total", `{"limit":2,"page":3}`, 3, []string{}},
 		{"created ascending", `{"sort":"oldest"}`, 3, []string{"101", "102", "103"}},
 		{"amount and status", `{"status":"Checked","sort":"amount_low"}`, 2, []string{"103", "101"}},
+		{"Minsk date boundaries and status", `{"status":"Checked","from":"2026-11-19","to":"2026-11-19"}`, 1, []string{"103"}},
+		{"upper bound alone excludes next midnight", `{"to":"2026-11-18"}`, 1, []string{"101"}},
+		{"lower bound alone includes midnight", `{"from":"2026-11-19","limit":1}`, 2, []string{"103"}},
 		{"order number", `{"q":"#102"}`, 1, []string{"102"}},
 		{"snapshot name", `{"q":"анна примерова"}`, 1, []string{"102"}},
 		{"formatted snapshot phone", `{"q":"+375 (29) 123-45-67"}`, 1, []string{"102"}},
@@ -104,7 +107,8 @@ func TestAdminOrderListUsesCheckoutContactsAndPages(t *testing.T) {
 			}
 		})
 	}
-	for i, query := range []string{`{"page":0,"limit":2}`, `{"limit":0}`, `{"limit":101}`, `{"status":"NotChecked"}`, `{"sort":"random"}`, `{"q":"x","q":"y"}`} {
+	for i, query := range []string{`{"page":0,"limit":2}`, `{"limit":0}`, `{"limit":101}`, `{"status":"NotChecked"}`, `{"sort":"random"}`, `{"q":"x","q":"y"}`,
+		`{"from":"2026-11-31"}`, `{"to":"2026-11-9"}`, `{"from":"2026-11-20","to":"2026-11-19"}`} {
 		t.Run(fmt.Sprintf("reject %d", i), func(t *testing.T) {
 			assertCartStatus(t, newCartRequest(t, handler, http.MethodPost, path, json.RawMessage(query), admin), http.StatusBadRequest)
 		})

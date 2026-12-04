@@ -6,6 +6,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const adminOrdersQuery = `
@@ -21,6 +24,8 @@ const adminOrdersQuery = `
 		LEFT JOIN person p ON p.id = o.person_id AND p.is_deleted IS NOT TRUE
 		WHERE o.is_deleted IS NOT TRUE AND o.status <> 'NotChecked'
 			AND ($1 = '' OR o.status::text = $1)
+			AND ($6::date IS NULL OR o.created_at >= ($6::date::timestamp AT TIME ZONE 'Europe/Minsk'))
+			AND ($7::date IS NULL OR o.created_at < (($7::date + 1)::timestamp AT TIME ZONE 'Europe/Minsk'))
 	), matching AS (
 		SELECT * FROM contacts
 		WHERE $2 = '' OR strpos(lower(concat_ws(' ', id, "orderId", "firstName", "secondName", email)), lower($2)) > 0
@@ -41,6 +46,8 @@ func (auth *accountAuth) listAdminOrders(w http.ResponseWriter, r *http.Request)
 		Status string `json:"status"`
 		Query  string `json:"q"`
 		Sort   string `json:"sort"`
+		From   string `json:"from"`
+		To     string `json:"to"`
 	}
 	if !decodeCommerceJSON(w, r, &input) {
 		return
@@ -59,6 +66,12 @@ func (auth *accountAuth) listAdminOrders(w http.ResponseWriter, r *http.Request)
 	status := input.Status
 	if status != "" && !slices.Contains([]string{"Checked", "Processing", "InDelivery", "Delivered", "Completed", "Cancelled"}, status) {
 		writeCheckoutError(w, http.StatusBadRequest, "Неизвестный статус заказа")
+		return
+	}
+	from, validFrom := adminOrderDate(input.From)
+	to, validTo := adminOrderDate(input.To)
+	if !validFrom || !validTo || (from.Valid && to.Valid && to.Time.Before(from.Time)) {
+		writeCheckoutError(w, http.StatusBadRequest, "Проверьте даты оформления заказа")
 		return
 	}
 	search := strings.TrimSpace(input.Query)
@@ -101,10 +114,18 @@ func (auth *accountAuth) listAdminOrders(w http.ResponseWriter, r *http.Request)
 		Total int64           `json:"total"`
 	}{}
 	query := strings.ReplaceAll(adminOrdersQuery, "%s", orderBy)
-	if err := auth.db.QueryRow(r.Context(), query, status, search, phone, limit, int64(page-1)*int64(limit)).
+	if err := auth.db.QueryRow(r.Context(), query, status, search, phone, limit, int64(page-1)*int64(limit), from, to).
 		Scan(&result.Total, &result.Data); err != nil {
 		orderReadFailure(w)
 		return
 	}
 	writeJSON(w, result)
+}
+
+func adminOrderDate(value string) (pgtype.Date, bool) {
+	if value == "" {
+		return pgtype.Date{}, true
+	}
+	date, err := time.Parse(time.DateOnly, value)
+	return pgtype.Date{Time: date, Valid: true}, err == nil && date.Year() >= 1
 }

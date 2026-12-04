@@ -724,14 +724,14 @@
       "requestHeaders": {
         "Origin": "http://localhost:4200",
         "Access-Control-Request-Method": "GET",
-        "Access-Control-Request-Headers": "authorization,x-guest-csrf"
+        "Access-Control-Request-Headers": "authorization,x-guest-csrf,x-analytics-visit"
       },
       "unordered": false,
       "status": 200,
       "allowOrigin": "http://localhost:4200",
       "allowCredentials": "true",
       "allowMethods": "GET, PATCH, OPTIONS, DELETE, PUT, POST",
-      "allowHeaders": "content-type, x-csrf-token, accept, x-guest-csrf, authorization, x-phone-csrf",
+      "allowHeaders": "content-type, x-csrf-token, accept, x-guest-csrf, authorization, x-phone-csrf, x-analytics-visit",
       "vary": "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
     },
     {

@@ -39,6 +39,8 @@ BANNER_TYPOGRAPHY_MIGRATION = "0007_banner_typography.sql"
 BANNER_TYPOGRAPHY_PROOF = "banner-typography-migration.json"
 BUNDLES_MIGRATION = "0008_product_bundles.sql"
 BUNDLES_PROOF = "product-bundles-migration.json"
+ANALYTICS_MIGRATION = "0009_site_analytics.sql"
+ANALYTICS_PROOF = "site-analytics-migration.json"
 MIGRATIONS = Path(__file__).resolve().parent.parent / "migrations"
 
 
@@ -511,6 +513,47 @@ class PostgreSQLMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "compatibility"):
             migration.trusted_proof(operations, BUNDLES_MIGRATION)
 
+    def test_site_analytics_migration_keeps_legacy_orders_and_grants_event_access(self):
+        operations = self.operations
+        old, new, proof = additive_release(operations, ANALYTICS_MIGRATION)
+        orders = f'{self.schema}."order"'
+        items = f"{self.schema}.order_product"
+        events = f"{self.schema}.analytics_event"
+        role = "analytics_runtime_" + uuid.uuid4().hex
+        self.execute(f"""
+            CREATE TABLE {orders}(id integer PRIMARY KEY, total_price real);
+            CREATE TABLE {items}(order_id integer, quantity integer);
+            INSERT INTO {orders} (id, total_price) VALUES (1, 49.90);
+            INSERT INTO {items} (order_id, quantity) VALUES (1, 2);
+            CREATE ROLE {role} NOLOGIN;
+            TRUNCATE {self.schema}.skviderm_go_migrations;
+        """)
+        self.addCleanup(self.execute, f"DROP OWNED BY {role}; DROP ROLE {role}")
+        for filename, digest in proof["before"].items():
+            self.execute(f"INSERT INTO {self.schema}.skviderm_go_migrations VALUES ('{filename}', '{digest}')")
+        operations.config["go_role"] = role
+        operations.state["operation"]["candidate"] = new
+
+        with self.assertRaises(ValueError):
+            migration.apply_migration(operations, old, new)
+        (self.root / ANALYTICS_PROOF).write_text(json.dumps(proof))
+        migration.apply_migration(operations, old, new)
+        self.assertEqual(self.read_ledger(), new["go_migrations"])
+
+        self.assertEqual(self.execute(f"SELECT total_price, analytics_visit_id FROM {orders} WHERE id=1"), "49.9|")
+        self.assertEqual(self.execute(f"SELECT quantity, analytics_promotion_id, analytics_promotion_discount_cents FROM {items}"), "2||")
+        self.assertEqual(self.execute(
+            f"SELECT has_table_privilege('{role}', '{events}', 'SELECT'),"
+            f"has_table_privilege('{role}', '{events}', 'INSERT'),"
+            f"has_table_privilege('{role}', '{events}', 'DELETE'),"
+            f"has_table_privilege('{role}', '{events}', 'UPDATE'),"
+            f"has_table_privilege('{role}', '{events}', 'TRUNCATE')"
+        ), "t|t|t|f|f")
+        migration.check_release_schema(operations, old)
+        self.execute(f"INSERT INTO {orders} (id, total_price) VALUES (2, 15); INSERT INTO {items} (order_id, quantity) VALUES (2, 1)")
+        migration.apply_migration(operations, old, new)
+        self.assertEqual(self.execute(f"SELECT count(*) FROM {orders} WHERE analytics_visit_id IS NULL"), "2")
+
     def test_only_receipt_read_and_insert_are_granted_to_the_configured_role(self):
         operations = self.operations
         role = "catalog_price_role_" + uuid.uuid4().hex
@@ -840,16 +883,22 @@ class PatchedOperationsTests(unittest.TestCase):
         self.assertFalse(Path(operations.config["gate"]).exists())
 
     def test_collection_deploy_requires_proof_and_rollback_preserves_the_expanded_ledger(self):
+        self.assert_additive_deploy_and_rollback(COLLECTIONS_MIGRATION, COLLECTIONS_PROOF)
+
+    def test_site_analytics_deploy_requires_proof_and_rollback_preserves_the_expanded_ledger(self):
+        self.assert_additive_deploy_and_rollback(ANALYTICS_MIGRATION, ANALYTICS_PROOF)
+
+    def assert_additive_deploy_and_rollback(self, filename, proof_filename):
         operations = self.operations
-        operations.old, operations.new, proof = additive_release(operations)
+        operations.old, operations.new, proof = additive_release(operations, filename)
         operations.ledger, operations.after = proof["before"], proof["after"]
         operations.state["current"] = operations.old
         with self.assertRaises(ValueError):
-            operations.deploy({"id": "unapproved-collections"})
+            operations.deploy({"id": "unapproved-migration"})
         self.assertTrue(operations.running["old"])
         self.assertEqual(operations.writes, 0)
-        (self.root / COLLECTIONS_PROOF).write_text(json.dumps(proof))
-        operations.deploy({"id": "collections"})
+        (self.root / proof_filename).write_text(json.dumps(proof))
+        operations.deploy({"id": "migration"})
         self.assertEqual(operations.state["current"]["backend_commit"], NEW_COMMIT)
         operations.rollback()
         self.assertEqual(operations.state["current"]["backend_commit"], OLD_COMMIT)

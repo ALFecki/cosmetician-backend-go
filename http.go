@@ -63,6 +63,8 @@ func newHandler(db database, images *imageStore, accounts *accountAuth, checkout
 			accounts.writes.register(mux)
 		}
 		if accounts.fullDB != nil {
+			mux.HandleFunc("POST /api/analytics/events", accounts.receiveAnalytics)
+			mux.HandleFunc("GET /api/analytics/report", accounts.requireCommerceAdmin(accounts.serveAnalytics))
 			accounts.registerCatalogWrites(mux, accounts.fullDB)
 			accounts.registerAdminArticles(mux)
 			accounts.registerAdminCollections(mux)

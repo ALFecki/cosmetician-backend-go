@@ -243,6 +243,9 @@ func run() error {
 	if syncPaymentStatus {
 		workers.Go(func() { accounts.payments.runStatusSync(ctx) })
 	}
+	if accounts != nil && accounts.fullDB != nil {
+		workers.Go(func() { runAnalyticsRetention(ctx, accounts.fullDB) })
+	}
 	if notifications != nil {
 		workers.Go(func() { notifications.run(ctx) })
 	}
