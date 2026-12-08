@@ -185,7 +185,7 @@ func (auth *accountAuth) check(w http.ResponseWriter, r *http.Request) {
 		writeAccountUnauthorized(w, err.Error())
 		return
 	}
-	user, err := auth.accountByID(r.Context(), claims.ID)
+	user, err := scanAccount(auth.db.QueryRow(r.Context(), accountSelect+" WHERE id=$1 AND is_deleted IS NOT TRUE", claims.ID))
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			slog.Error("read account for session failed")
