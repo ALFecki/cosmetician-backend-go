@@ -304,9 +304,14 @@ func (writes *accountWrites) verifyPhone(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	ctx := r.Context()
-	nonce, err := writes.claimPhoneCheck(ctx, input.ChallengeID, false)
+	verifiedLink := challenge.Verified && challenge.PersonID != nil
+	nonce, err := writes.claimPhoneCheck(ctx, input.ChallengeID, verifiedLink)
 	if err != nil {
 		writePhoneError(w, err)
+		return
+	}
+	if verifiedLink {
+		writes.linkVerifiedPhone(w, ctx, input.ChallengeID, nonce, challenge)
 		return
 	}
 	number, providerErr := writes.phone.provider.checkCode(ctx, challenge.Hash, input.Code)
@@ -362,13 +367,19 @@ func validPhoneCode(code string) bool {
 }
 
 func (writes *accountWrites) linkVerifiedPhone(w http.ResponseWriter, ctx context.Context, challengeID uuid.UUID, nonce string, challenge phoneChallenge) {
-	user, err := writes.saveVerifiedPhone(ctx, `UPDATE person SET
-		contact_email=CASE WHEN verified_phone IS NULL THEN COALESCE(contact_email,email) ELSE contact_email END,
-		verified_phone=$1,phone=$1,phone_verified_at=now(),updated_at=now()
-		WHERE id=$2 AND is_deleted=false`+returnAccount, challenge.Phone, *challenge.PersonID)
+	linkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	user, err := writes.linkPhoneAccount(linkCtx, *challenge.PersonID, challenge.Phone)
 	if err != nil {
-		_ = writes.finishPhoneCheck(ctx, challengeID, nonce, 2)
-		writeText(w, http.StatusConflict, "Номер уже привязан к другому аккаунту или аккаунт недоступен")
+		status := 0
+		if errors.Is(err, errPhoneLinkConflict) {
+			status = 2
+		}
+		if finishErr := writes.finishPhoneCheck(ctx, challengeID, nonce, status); finishErr != nil {
+			writePhoneError(w, finishErr)
+			return
+		}
+		writePhoneError(w, err)
 		return
 	}
 	writes.consumePhoneCheck(w, ctx, challengeID, nonce, user, false)
