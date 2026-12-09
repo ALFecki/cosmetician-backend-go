@@ -60,7 +60,7 @@ var storefrontFragment = template.Must(template.New("storefront").Parse(`
 <li class="breadcrumb-item active" aria-current="page">{{.Name}}</li>
 </ol></nav>{{else}}<a href="/products">Каталог SkViDerm</a>{{end}}
 <h1>{{.Name}}</h1>
-{{if and .Image (ne .Image "` + storefrontDefaultImage + `")}}<img src="{{.Image}}" alt="{{.ImageAlt}}" style="max-width:min(100%,360px);height:auto">{{end}}
+{{if and .Image (ne .Image "` + storefrontDefaultImage + `")}}{{if eq .Kind "product"}}<noscript>{{end}}<img src="{{.Image}}" alt="{{.ImageAlt}}" style="max-width:min(100%,360px);height:auto">{{if eq .Kind "product"}}</noscript>{{end}}{{end}}
 {{if .Summary}}<p>{{.Summary}}</p>{{end}}
 {{if or .Categories .Size}}<dl>
 {{if .Categories}}<dt>Категории</dt>{{range .Categories}}<dd><a href="{{.Path}}">{{.Name}}</a></dd>{{end}}{{end}}
@@ -167,7 +167,7 @@ func loadStorefrontMetadata(ctx context.Context, db database, path string, head 
 	page.setPublicDetails("/"+kind+"/"+key, rawImage)
 	if !head && productFilter != "" {
 		page.Products, err = queryStructs[storefrontLink](ctx, db,
-			"SELECT '/product/' || p.id, COALESCE(NULLIF(BTRIM(p.title), ''), p.full_title) FROM product p "+productFilter, productFilterKey)
+			"SELECT '/product/' || p.id, COALESCE(NULLIF(BTRIM(p.full_title), ''), p.title) FROM product p "+productFilter, productFilterKey)
 	}
 	return page, err
 }
