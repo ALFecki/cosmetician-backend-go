@@ -60,7 +60,7 @@ var storefrontFragment = template.Must(template.New("storefront").Parse(`
 <li class="breadcrumb-item active" aria-current="page">{{.Name}}</li>
 </ol></nav>{{else}}<a href="/products">Каталог SkViDerm</a>{{end}}
 <h1>{{.Name}}</h1>
-{{if and .Image (ne .Image "` + storefrontDefaultImage + `")}}{{if eq .Kind "product"}}<noscript>{{end}}<img src="{{.Image}}" alt="{{.ImageAlt}}" style="max-width:min(100%,360px);height:auto">{{if eq .Kind "product"}}</noscript>{{end}}{{end}}
+{{if and .Image (ne .Image "` + storefrontDefaultImage + `")}}<img src="{{.Image}}" alt="{{.ImageAlt}}" style="max-width:min(100%,360px);height:auto">{{end}}
 {{if .Summary}}<p>{{.Summary}}</p>{{end}}
 {{if or .Categories .Size}}<dl>
 {{if .Categories}}<dt>Категории</dt>{{range .Categories}}<dd><a href="{{.Path}}">{{.Name}}</a></dd>{{end}}{{end}}
