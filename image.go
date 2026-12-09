@@ -16,8 +16,9 @@ import (
 )
 
 type imageStore struct {
-	client *minio.Core
-	bucket string
+	client         *minio.Core
+	bucket         string
+	renditionSlots chan struct{}
 }
 
 func newImageStore(endpoint, accessKey, secretKey, bucket string) (*imageStore, error) {
@@ -42,7 +43,7 @@ func newImageStore(endpoint, accessKey, secretKey, bucket string) (*imageStore, 
 	if err != nil {
 		return nil, errors.New("cannot initialize MinIO image client")
 	}
-	return &imageStore{client: client, bucket: bucket}, nil
+	return &imageStore{client: client, bucket: bucket, renditionSlots: make(chan struct{}, 2)}, nil
 }
 
 func (store *imageStore) routes(next http.Handler) http.Handler {
@@ -56,6 +57,10 @@ func (store *imageStore) routes(next http.Handler) http.Handler {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if suffix, ok := strings.CutPrefix(name, imageRenditionPrefix); ok {
+			store.serveRendition(w, r, suffix)
 			return
 		}
 		store.serve(w, r, name)
