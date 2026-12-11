@@ -39,9 +39,17 @@ type activityCount struct {
 	Count int64  `json:"count"`
 }
 
+type activityDay struct {
+	Date   string `json:"date"`
+	Views  int64  `json:"views"`
+	Clicks int64  `json:"clicks"`
+}
+
 type activityReport struct {
-	Pages  []activityCount `json:"pages"`
-	Clicks []activityCount `json:"clicks"`
+	Pages         []activityCount `json:"pages"`
+	Clicks        []activityCount `json:"clicks"`
+	Daily         []activityDay   `json:"daily"`
+	RecordedSince *string         `json:"recordedSince"`
 }
 
 func (auth *accountAuth) receiveStorefrontActivity(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +129,9 @@ func recordStorefrontActivity(ctx context.Context, db cartDatabase, counts map[s
 
 func loadStorefrontActivity(ctx context.Context, tx pgx.Tx, period analyticsRange) (activityReport, error) {
 	report := activityReport{Pages: []activityCount{}, Clicks: []activityCount{}}
+	if err := tx.QueryRow(ctx, `SELECT to_char(min(day), 'YYYY-MM-DD') FROM analytics_activity`).Scan(&report.RecordedSince); err != nil {
+		return report, err
+	}
 	rows, err := tx.Query(ctx, `
 		SELECT metric, sum(total)::bigint FROM analytics_activity
 		WHERE day >= ($1::timestamptz AT TIME ZONE 'Europe/Minsk')::date
@@ -146,5 +157,20 @@ func loadStorefrontActivity(ctx context.Context, tx pgx.Tx, period analyticsRang
 			report.Clicks = append(report.Clicks, row)
 		}
 	}
-	return report, rows.Err()
+	if err := rows.Err(); err != nil {
+		return report, err
+	}
+	daily, err := tx.Query(ctx, `
+		SELECT to_char(calendar.day, 'YYYY-MM-DD'),
+			COALESCE(sum(activity.total) FILTER (WHERE activity.metric LIKE 'page.%'), 0)::bigint,
+			COALESCE(sum(activity.total) FILTER (WHERE activity.metric LIKE 'click.%'), 0)::bigint
+		FROM generate_series($1::timestamptz AT TIME ZONE 'Europe/Minsk',
+			$2::timestamptz AT TIME ZONE 'Europe/Minsk' - interval '1 day', interval '1 day') AS calendar(day)
+		LEFT JOIN analytics_activity AS activity ON activity.day = calendar.day::date
+		GROUP BY calendar.day ORDER BY calendar.day`, period.From, period.ToExclusive)
+	if err != nil {
+		return report, err
+	}
+	report.Daily, err = pgx.CollectRows(daily, pgx.RowToStructByPos[activityDay])
+	return report, err
 }
