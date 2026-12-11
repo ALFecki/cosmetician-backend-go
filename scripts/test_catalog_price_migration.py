@@ -41,6 +41,8 @@ BUNDLES_MIGRATION = "0008_product_bundles.sql"
 BUNDLES_PROOF = "product-bundles-migration.json"
 ANALYTICS_MIGRATION = "0009_site_analytics.sql"
 ANALYTICS_PROOF = "site-analytics-migration.json"
+ACTIVITY_MIGRATION = "0010_storefront_activity.sql"
+ACTIVITY_PROOF = "storefront-activity-migration.json"
 MIGRATIONS = Path(__file__).resolve().parent.parent / "migrations"
 
 
@@ -553,6 +555,29 @@ class PostgreSQLMigrationTests(unittest.TestCase):
         self.execute(f"INSERT INTO {orders} (id, total_price) VALUES (2, 15); INSERT INTO {items} (order_id, quantity) VALUES (2, 1)")
         migration.apply_migration(operations, old, new)
         self.assertEqual(self.execute(f"SELECT count(*) FROM {orders} WHERE analytics_visit_id IS NULL"), "2")
+
+    def test_storefront_activity_migration_grants_upsert_without_delete(self):
+        operations = self.operations
+        old, new, proof = additive_release(operations, ACTIVITY_MIGRATION)
+        role = "activity_runtime_" + uuid.uuid4().hex
+        self.execute(f"CREATE ROLE {role} NOLOGIN; TRUNCATE {self.schema}.skviderm_go_migrations")
+        self.addCleanup(self.execute, f"DROP OWNED BY {role}; DROP ROLE {role}")
+        for filename, digest in proof["before"].items():
+            self.execute(f"INSERT INTO {self.schema}.skviderm_go_migrations VALUES ('{filename}', '{digest}')")
+        operations.config["go_role"] = role
+        operations.state["operation"]["candidate"] = new
+        (self.root / ACTIVITY_PROOF).write_text(json.dumps(proof))
+
+        migration.apply_migration(operations, old, new)
+        self.assertEqual(self.read_ledger(), new["go_migrations"])
+        table = f"{self.schema}.analytics_activity"
+        self.assertEqual(self.execute(
+            f"SELECT has_table_privilege('{role}', '{table}', 'SELECT'),"
+            f"has_table_privilege('{role}', '{table}', 'INSERT'),"
+            f"has_table_privilege('{role}', '{table}', 'UPDATE'),"
+            f"has_table_privilege('{role}', '{table}', 'DELETE')"
+        ), "t|t|t|f")
+        migration.check_release_schema(operations, old)
 
     def test_only_receipt_read_and_insert_are_granted_to_the_configured_role(self):
         operations = self.operations

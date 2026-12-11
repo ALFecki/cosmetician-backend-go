@@ -81,9 +81,12 @@ func validAnalyticsEvent(visitID uuid.UUID, event analyticsEvent) bool {
 	}
 }
 
+func (auth *accountAuth) allowedAnalyticsOrigin(origin string) bool {
+	return origin != "" && (origin == auth.guestOrigin || slices.Contains(corsOrigins, origin))
+}
+
 func (auth *accountAuth) receiveAnalytics(w http.ResponseWriter, r *http.Request) {
-	origin := r.Header.Get("Origin")
-	if origin == "" || (origin != auth.guestOrigin && !slices.Contains(corsOrigins, origin)) {
+	if !auth.allowedAnalyticsOrigin(r.Header.Get("Origin")) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
