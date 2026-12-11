@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,48 @@ func TestStorefrontActivityCountsWithoutVisits(t *testing.T) {
 	previous := fetch("?from=" + yesterday + "&to=" + yesterday)
 	if len(previous.Activity.Pages) != 0 || len(previous.Activity.Clicks) != 0 {
 		t.Fatalf("activity appeared outside the selected period: %+v", previous.Activity)
+	}
+}
+
+func TestAnalyticsActivityDailyIncludesEmptyDaysAndFiltersPeriod(t *testing.T) {
+	pool := testCartDatabase(t, "testdata/guest_history_rows.sql", "testdata/checkout_confirmation_schema.sql",
+		"migrations/0004_articles.sql", "migrations/0006_product_collections.sql")
+	tx, err := pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadWrite})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), `INSERT INTO analytics_activity (day, metric, total) VALUES
+		('2026-03-04', 'page.products', 100),
+		('2026-03-05', 'page.products', 7), ('2026-03-05', 'page.home', 3), ('2026-03-05', 'click.price', 2),
+		('2026-03-07', 'click.article', 5), ('2026-03-07', 'click.banner', 4),
+		('2026-03-08', 'click.price', 100)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	auth := &accountAuth{db: pool, fullDB: pool, key: []byte("test-only")}
+	handler := newHandler(pool, nil, auth, false)
+	admin := profileCookie(t, auth.key, testAdminID, true, true, false)
+	response := newCartRequest(t, handler, http.MethodGet, "/api/analytics/report?from=2026-03-05&to=2026-03-07", nil, admin)
+	type day struct {
+		Date          string
+		Views, Clicks int
+	}
+	var report struct {
+		Activity struct {
+			Daily         []day
+			RecordedSince string
+		}
+	}
+	readOrderHistory(t, response, &report)
+	want := []day{{"2026-03-05", 10, 2}, {"2026-03-06", 0, 0}, {"2026-03-07", 0, 9}}
+	if !slices.Equal(report.Activity.Daily, want) {
+		t.Fatalf("daily activity = %+v, want %+v", report.Activity.Daily, want)
+	}
+	if report.Activity.RecordedSince != "2026-03-04" {
+		t.Fatalf("first activity date = %q", report.Activity.RecordedSince)
 	}
 }
 
