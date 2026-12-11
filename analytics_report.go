@@ -45,6 +45,7 @@ type analyticsReport struct {
 	Daily         json.RawMessage `json:"daily"`
 	Funnel        json.RawMessage `json:"funnel"`
 	Tables        json.RawMessage `json:"tables"`
+	Activity      activityReport  `json:"activity"`
 }
 
 func (auth *accountAuth) serveAnalytics(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +82,9 @@ func loadAnalytics(ctx context.Context, db cartDatabase, period analyticsRange) 
 		return report, err
 	}
 	if err = tx.QueryRow(ctx, analyticsTablesSQL, period.From, period.ToExclusive).Scan(&report.Tables); err != nil {
+		return report, err
+	}
+	if report.Activity, err = loadStorefrontActivity(ctx, tx, period); err != nil {
 		return report, err
 	}
 	return report, tx.Commit(ctx)

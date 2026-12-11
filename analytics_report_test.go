@@ -5,12 +5,74 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
+
+func TestStorefrontActivityCountsWithoutVisits(t *testing.T) {
+	pool := testCartDatabase(t, "testdata/guest_history_rows.sql", "testdata/checkout_confirmation_schema.sql",
+		"migrations/0004_articles.sql", "migrations/0006_product_collections.sql")
+	auth := &accountAuth{db: pool, fullDB: pool, key: []byte("test-only"), guestOrigin: "https://shop.example.test"}
+	handler := newHandler(pool, nil, auth, false)
+	for _, tc := range []struct {
+		name   string
+		origin string
+		body   string
+		status int
+	}{
+		{"unrelated origin", "https://unrelated.example.test", `{"page.products":1}`, http.StatusForbidden},
+		{"visitor data", auth.guestOrigin, `{"page.products":1,"visitId":"visitor"}`, http.StatusBadRequest},
+		{"raw path", auth.guestOrigin, `{"page.products":1,"page./guest-order/private-order":1}`, http.StatusBadRequest},
+		{"oversized count", auth.guestOrigin, `{"page.products":101}`, http.StatusBadRequest},
+		{"first increment", auth.guestOrigin, `{"page.products":2,"click.price":3}`, http.StatusNoContent},
+		{"second increment", auth.guestOrigin, `{"page.products":1}`, http.StatusNoContent},
+		{"www storefront", "https://www.skviderm.by", `{"page.products":1}`, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/analytics/activity", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", tc.origin)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assertCartStatus(t, rec, tc.status)
+		})
+	}
+	admin := profileCookie(t, auth.key, testAdminID, true, true, false)
+	fetch := func(dates string) struct {
+		Activity struct {
+			Pages, Clicks []struct{ Count int }
+		}
+		Funnel []struct{ Visits int }
+	} {
+		t.Helper()
+		response := newCartRequest(t, handler, http.MethodGet, "/api/analytics/report"+dates, nil, admin)
+		var report struct {
+			Activity struct {
+				Pages, Clicks []struct{ Count int }
+			}
+			Funnel []struct{ Visits int }
+		}
+		readOrderHistory(t, response, &report)
+		return report
+	}
+	report := fetch("")
+	if len(report.Activity.Pages) != 1 || report.Activity.Pages[0].Count != 4 ||
+		len(report.Activity.Clicks) != 1 || report.Activity.Clicks[0].Count != 3 {
+		t.Fatalf("aggregate report = %+v", report.Activity)
+	}
+	if len(report.Funnel) != 3 || report.Funnel[0].Visits != 0 {
+		t.Fatalf("aggregate activity appeared in the consented funnel: %+v", report.Funnel)
+	}
+	yesterday := time.Now().In(analyticsMinsk).AddDate(0, 0, -1).Format(time.DateOnly)
+	previous := fetch("?from=" + yesterday + "&to=" + yesterday)
+	if len(previous.Activity.Pages) != 0 || len(previous.Activity.Clicks) != 0 {
+		t.Fatalf("activity appeared outside the selected period: %+v", previous.Activity)
+	}
+}
 
 func TestAnalyticsRange(t *testing.T) {
 	now := time.Date(2025, time.August, 3, 22, 30, 0, 0, time.UTC)
